@@ -1,0 +1,6 @@
+{
+  "name": "Kẹo Ngọt Saga",
+  "description": "Trò chơi xếp kẹo Match-3 gồm 100 màn chơi, gợi ý thông minh, hiệu ứng 60fps và nhạc nền thư giãn tối ưu cho iPhone 11 Pro Max (iOS 16).",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
