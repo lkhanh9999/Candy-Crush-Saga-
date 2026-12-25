@@ -55,6 +55,7 @@ final class NativeAudioEngine {
 
         musicMixer.outputVolume = musicGain
         sfxMixer.outputVolume = sfxGain
+        engine.prepare()
         isSetup = true
     }
 
@@ -295,7 +296,9 @@ final class NativeAudioEngine {
         }
         let player = sfxPlayers[nextSfxIndex % sfxPlayers.count]
         nextSfxIndex += 1
-        player.stop()
+        if player.isPlaying {
+            player.stop()
+        }
         player.scheduleBuffer(buf, at: nil, options: [])
         player.play()
     }

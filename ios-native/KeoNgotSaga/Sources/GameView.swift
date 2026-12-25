@@ -80,22 +80,26 @@ struct GameView: View {
         GeometryReader { bGeo in
             let side = floor(min(bGeo.size.width, bGeo.size.height))
             ZStack {
-                SpriteView(scene: controller.scene, options: [.allowsTransparency])
-                    .frame(width: side, height: side)
-                    .background(
+                // Static shadow & border sit on a sibling shape so CoreAnimation never offscreen-blurs the 60fps Metal layer
+                RoundedRectangle(cornerRadius: 24, style: .continuous)
+                    .fill(
                         Color(
-                            red: world.boardTintRed,
-                            green: world.boardTintGreen,
-                            blue: world.boardTintBlue,
-                            opacity: 0.78
+                            red: world.boardTintRed * 0.72,
+                            green: world.boardTintGreen * 0.72,
+                            blue: world.boardTintBlue * 0.72
                         )
                     )
+                    .frame(width: side, height: side)
+                    .shadow(color: .black.opacity(0.42), radius: 14, y: 8)
                     .overlay(
                         RoundedRectangle(cornerRadius: 24, style: .continuous)
                             .stroke(Color.white.opacity(0.18), lineWidth: 1)
                     )
+
+                BoardMetalView(scene: controller.scene, side: side)
+                    .equatable()
+                    .frame(width: side, height: side)
                     .clipShape(RoundedRectangle(cornerRadius: 24, style: .continuous))
-                    .shadow(color: .black.opacity(0.42), radius: 14, y: 8)
 
                 if let msg = snap.message {
                     VStack {
@@ -668,3 +672,22 @@ private final class GameSceneController: ObservableObject {
         scene.loadLevel(LevelRepository.level(levelId))
     }
 }
+
+private struct BoardMetalView: View, Equatable {
+    let scene: Match3Scene
+    let side: CGFloat
+
+    static func == (lhs: BoardMetalView, rhs: BoardMetalView) -> Bool {
+        lhs.scene === rhs.scene && lhs.side == rhs.side
+    }
+
+    var body: some View {
+        SpriteView(
+            scene: scene,
+            preferredFramesPerSecond: 60,
+            options: [.shouldCullNonVisibleNodes, .ignoresSiblingOrder]
+        )
+        .frame(width: side, height: side)
+    }
+}
+

@@ -2,9 +2,13 @@ import SpriteKit
 import SwiftUI
 import UIKit
 
-/// Native Metal-backed SpriteKit Match-3 board controller.
-/// Uses dynamic thermal pacing: 60fps during swaps/cascades/FX/hints, and automatically
-/// drops to 1fps when the board is completely idle so iPhone 11 Pro Max stays cool.
+/// Native Metal-backed SpriteKit Match-3 board controller locked at 60fps.
+/// Optimized for zero-jank frame pacing on iPhone 11 Pro Max (iOS 16.6.1):
+/// - No SKCropNode offscreen stencil pass
+/// - Opaque Metal drawable (no per-frame alpha blending over wallpaper)
+/// - Pre-baked GPU textures including combo callout text sprites (no SKLabelNode rasterization spikes)
+/// - Pooled particle/ring/beam/float sprite nodes (zero heap churn mid-cascade)
+/// - Packed integer cell keys everywhere (zero String allocations during match solving & hints)
 final class Match3Scene: SKScene {
     var onSnapshot: ((GameSnapshot) -> Void)?
 
@@ -49,17 +53,25 @@ final class Match3Scene: SKScene {
     private var grid: [[TileNode?]] = []
     private var iceSprites: [[SKSpriteNode?]] = []
     private var frostingSprites: [[SKSpriteNode?]] = []
+    private var bgSprites: [[SKSpriteNode?]] = []
 
     private let boardNode = SKNode()
     private let bgLayer = SKNode()
-    private let tileCropNode = SKCropNode()
     private let tileLayer = SKNode()
-    private let fxLayer = SKNode()
     private let hintLayer = SKNode()
+    private let fxLayer = SKNode()
 
     private var hintRingA: SKSpriteNode?
     private var hintRingB: SKSpriteNode?
     private var selectRing: SKSpriteNode?
+
+    // Zero-allocation FX node pools
+    private var particlePool: [SKSpriteNode] = []
+    private var ringPool: [SKSpriteNode] = []
+    private var beamPool: [SKSpriteNode] = []
+    private var floatPool: [SKSpriteNode] = []
+    private var activeParticleCount = 0
+    private let maxActiveParticles = 72
 
     // Metrics
     private var score = 0
@@ -90,26 +102,70 @@ final class Match3Scene: SKScene {
     private var hintActive = false
     private var idleTimer: TimeInterval = 0
     private var lastUpdateTime: TimeInterval = 0
-    private var activeAnimations = 0
-    private var isThermalIdle = false
+
+    // Reusable buffers to minimize heap churn in hot loops
+    private var cellKeySet = Set<Int>(minimumCapacity: 64)
 
     private let haptics = UIImpactFeedbackGenerator(style: .light)
 
+    // Smooth reusable timing curves (Float -> Float)
+    private static let easeOutCubic: (Float) -> Float = { t in
+        let inv = 1.0 - t
+        return 1.0 - inv * inv * inv
+    }
+
+    private static let easeInQuad: (Float) -> Float = { t in
+        t * t
+    }
+
+    private static let easeInOutCubic: (Float) -> Float = { t in
+        if t < 0.5 {
+            return 4.0 * t * t * t
+        }
+        let u = -2.0 * t + 2.0
+        return 1.0 - (u * u * u) * 0.5
+    }
+
+    @inline(__always)
+    private func pack(_ r: Int, _ c: Int) -> Int {
+        (r << 4) | c
+    }
+
+    @inline(__always)
+    private func unpackR(_ k: Int) -> Int {
+        k >> 4
+    }
+
+    @inline(__always)
+    private func unpackC(_ k: Int) -> Int {
+        k & 0xF
+    }
+
     override func didMove(to view: SKView) {
-        backgroundColor = .clear
+        CandyTextureAtlas.shared.warmUp()
+        let world = LevelRepository.world(for: level.id)
+        backgroundColor = UIColor(
+            red: CGFloat(world.boardTintRed * 0.72),
+            green: CGFloat(world.boardTintGreen * 0.72),
+            blue: CGFloat(world.boardTintBlue * 0.72),
+            alpha: 1.0
+        )
         anchorPoint = CGPoint(x: 0, y: 0)
         scaleMode = .resizeFill
-        view.allowsTransparency = true
+
+        // Locked smooth 60fps Metal rendering with zero offscreen transparency compositing
+        view.allowsTransparency = false
         view.ignoresSiblingOrder = true
         view.shouldCullNonVisibleNodes = true
+        view.preferredFramesPerSecond = 60
 
         if boardNode.parent == nil {
             addChild(boardNode)
             boardNode.addChild(bgLayer)
-            tileCropNode.addChild(tileLayer)
-            boardNode.addChild(tileCropNode)
+            boardNode.addChild(tileLayer)
             boardNode.addChild(hintLayer)
             boardNode.addChild(fxLayer)
+            prewarmPools()
         }
         haptics.prepare()
         layoutBoard()
@@ -117,24 +173,46 @@ final class Match3Scene: SKScene {
 
     override func didChangeSize(_ oldSize: CGSize) {
         super.didChangeSize(oldSize)
+        guard oldSize != size else { return }
         layoutBoard()
     }
 
-    private func wakeFPS() {
-        isThermalIdle = false
-        view?.preferredFramesPerSecond = 60
+    private func prewarmPools() {
+        guard particlePool.isEmpty else { return }
+        let pTex = CandyTextureAtlas.shared.particleTexture(diamond: false)
+        for _ in 0..<48 {
+            let n = SKSpriteNode(texture: pTex, size: CGSize(width: 8, height: 8))
+            n.zPosition = 40
+            particlePool.append(n)
+        }
+        let rTex = CandyTextureAtlas.shared.hintTexture()
+        for _ in 0..<18 {
+            let n = SKSpriteNode(texture: rTex, size: CGSize(width: 14, height: 14))
+            n.zPosition = 35
+            ringPool.append(n)
+        }
+        let bTex = CandyTextureAtlas.shared.glowBeamTexture()
+        for _ in 0..<12 {
+            let n = SKSpriteNode(texture: bTex, size: CGSize(width: 100, height: 12))
+            n.zPosition = 38
+            n.blendMode = .add
+            beamPool.append(n)
+        }
+        for _ in 0..<10 {
+            let n = SKSpriteNode()
+            n.zPosition = 45
+            floatPool.append(n)
+        }
     }
 
-    private func enterIdleFPSIfReady() {
-        guard !busy,
-              !shuffling,
-              !hintActive,
-              activeAnimations == 0,
-              fxLayer.children.isEmpty,
-              !tileLayer.children.contains(where: { $0.hasActions() }) else { return }
-        if !isThermalIdle {
-            isThermalIdle = true
-            view?.preferredFramesPerSecond = 4
+    private func recycleNode(_ node: SKSpriteNode, into pool: inout [SKSpriteNode]) {
+        node.removeAllActions()
+        node.removeFromParent()
+        node.alpha = 1.0
+        node.setScale(1.0)
+        node.zRotation = 0
+        if pool.count < 80 {
+            pool.append(node)
         }
     }
 
@@ -148,19 +226,10 @@ final class Match3Scene: SKScene {
         let bh = cellSize * CGFloat(level.rows)
         boardOrigin = CGPoint(x: floor((size.width - bw) / 2), y: floor((size.height - bh) / 2))
 
-        // Update crop mask cleanly so falling candies enter smoothly inside the board
-        let maskNode = SKSpriteNode(
-            color: .white,
-            size: CGSize(width: bw + 12, height: bh + cellSize * 0.4)
-        )
-        maskNode.position = CGPoint(x: boardOrigin.x + bw / 2, y: boardOrigin.y + bh / 2 + cellSize * 0.15)
-        tileCropNode.maskNode = maskNode
-
-        // Resize all existing board nodes
         for r in 0..<level.rows {
             for c in 0..<level.cols {
                 let pt = cellCenter(r: r, c: c)
-                if let bg = bgLayer.childNode(withName: "cell_\(r)_\(c)") as? SKSpriteNode {
+                if let bg = bgSprites[safe: r]?[safe: c] ?? nil {
                     bg.size = CGSize(width: cellSize, height: cellSize)
                     bg.position = pt
                 }
@@ -174,20 +243,20 @@ final class Match3Scene: SKScene {
                 }
                 if let tile = grid[safe: r]?[safe: c] ?? nil {
                     tile.sprite.size = CGSize(width: cellSize, height: cellSize)
-                    if activeAnimations == 0 {
+                    if !tile.sprite.hasActions() {
                         tile.sprite.position = pt
                     }
                 }
             }
         }
-        wakeFPS()
     }
 
+    @inline(__always)
     private func cellCenter(r: Int, c: Int) -> CGPoint {
-        // SpriteKit Y is bottom-up, row 0 is top row
-        let x = boardOrigin.x + (CGFloat(c) + 0.5) * cellSize
-        let y = boardOrigin.y + (CGFloat(level.rows - 1 - r) + 0.5) * cellSize
-        return CGPoint(x: x, y: y)
+        CGPoint(
+            x: boardOrigin.x + (CGFloat(c) + 0.5) * cellSize,
+            y: boardOrigin.y + (CGFloat(level.rows - 1 - r) + 0.5) * cellSize
+        )
     }
 
     private func pointToCell(_ pt: CGPoint) -> (r: Int, c: Int)? {
@@ -201,15 +270,23 @@ final class Match3Scene: SKScene {
     }
 
     func loadLevel(_ newLevel: LevelDef) {
-        wakeFPS()
+        CandyTextureAtlas.shared.warmUp()
         removeAllActions()
         bgLayer.removeAllChildren()
         tileLayer.removeAllChildren()
-        fxLayer.removeAllChildren()
+        clearFXLayer()
         clearHintVisuals()
         clearSelectionVisual()
 
         level = newLevel
+        let world = LevelRepository.world(for: newLevel.id)
+        backgroundColor = UIColor(
+            red: CGFloat(world.boardTintRed * 0.72),
+            green: CGFloat(world.boardTintGreen * 0.72),
+            blue: CGFloat(world.boardTintBlue * 0.72),
+            alpha: 1.0
+        )
+
         score = 0
         movesLeft = newLevel.moves
         combo = 0
@@ -219,7 +296,6 @@ final class Match3Scene: SKScene {
         selected = nil
         isDragging = false
         busy = false
-        activeAnimations = 0
         idleTimer = 0
         currentHint = nil
         hintActive = false
@@ -241,6 +317,7 @@ final class Match3Scene: SKScene {
         iceRemaining = iceInitial
         frostingRemaining = frostingInitial
 
+        bgSprites = Array(repeating: Array(repeating: nil, count: newLevel.cols), count: newLevel.rows)
         iceSprites = Array(repeating: Array(repeating: nil, count: newLevel.cols), count: newLevel.rows)
         frostingSprites = Array(repeating: Array(repeating: nil, count: newLevel.cols), count: newLevel.rows)
         grid = Array(repeating: Array(repeating: nil, count: newLevel.cols), count: newLevel.rows)
@@ -248,7 +325,16 @@ final class Match3Scene: SKScene {
         layoutBoard()
         buildStaticCellNodes()
         generateInitialBoard()
+        view?.preferredFramesPerSecond = 60
         emitSnapshot()
+    }
+
+    private func clearFXLayer() {
+        for child in fxLayer.children {
+            child.removeAllActions()
+            child.removeFromParent()
+        }
+        activeParticleCount = 0
     }
 
     private func buildStaticCellNodes() {
@@ -261,10 +347,10 @@ final class Match3Scene: SKScene {
                     texture: CandyTextureAtlas.shared.cellTexture(isAlt: (r + c) % 2 == 0),
                     size: CGSize(width: cellSize, height: cellSize)
                 )
-                bg.name = "cell_\(r)_\(c)"
                 bg.position = pt
                 bg.zPosition = 2
                 bgLayer.addChild(bg)
+                bgSprites[r][c] = bg
 
                 if cell.ice > 0, let tex = CandyTextureAtlas.shared.iceTexture(strength: cell.ice) {
                     let iceNode = SKSpriteNode(texture: tex, size: CGSize(width: cellSize, height: cellSize))
@@ -285,62 +371,129 @@ final class Match3Scene: SKScene {
         }
     }
 
+    @inline(__always)
     private func randomColor() -> CandyColor {
-        let raw = Int.random(in: 0..<level.colors)
-        return CandyColor(rawValue: raw) ?? .strawberry
+        CandyColor(rawValue: Int.random(in: 0..<level.colors)) ?? .strawberry
+    }
+
+    private func clearExistingTiles() {
+        for r in 0..<level.rows {
+            for c in 0..<level.cols {
+                if let t = grid[r][c] {
+                    t.sprite.removeAllActions()
+                    t.sprite.removeFromParent()
+                    grid[r][c] = nil
+                }
+            }
+        }
     }
 
     private func generateInitialBoard() {
-        tileLayer.children.filter { $0.zPosition == 20 }.forEach { $0.removeFromParent() }
-        for r in 0..<level.rows {
-            for c in 0..<level.cols {
-                grid[r][c] = nil
-            }
-        }
+        clearExistingTiles()
+
+        var colorsGrid = Array(repeating: Array(repeating: CandyColor.strawberry, count: level.cols), count: level.rows)
+        var found = false
 
         for _ in 0..<15 {
-            tileLayer.children.filter { $0.zPosition == 20 }.forEach { $0.removeFromParent() }
             for r in 0..<level.rows {
                 for c in 0..<level.cols {
                     let cell = cells[r][c]
-                    if !cell.active || cell.frosting > 0 {
-                        grid[r][c] = nil
-                        continue
+                    if !cell.active || cell.frosting > 0 { continue }
+                    var forbiddenMask = 0
+                    if c >= 2, colorsGrid[r][c - 1] == colorsGrid[r][c - 2] {
+                        forbiddenMask |= (1 << colorsGrid[r][c - 1].rawValue)
                     }
-                    var forbidden = Set<Int>()
-                    if c >= 2, let a = grid[r][c - 1], let b = grid[r][c - 2], a.color == b.color {
-                        forbidden.insert(a.color.rawValue)
+                    if r >= 2, colorsGrid[r - 1][c] == colorsGrid[r - 2][c] {
+                        forbiddenMask |= (1 << colorsGrid[r - 1][c].rawValue)
                     }
-                    if r >= 2, let a = grid[r - 1][c], let b = grid[r - 2][c], a.color == b.color {
-                        forbidden.insert(a.color.rawValue)
+                    var picked = Int.random(in: 0..<level.colors)
+                    if (forbiddenMask & (1 << picked)) != 0 {
+                        for k in 0..<level.colors where (forbiddenMask & (1 << k)) == 0 {
+                            picked = k
+                            break
+                        }
                     }
-                    let choices = (0..<level.colors).filter { !forbidden.contains($0) }
-                    let picked = choices.randomElement() ?? Int.random(in: 0..<level.colors)
-                    let col = CandyColor(rawValue: picked) ?? .strawberry
-                    let tile = TileNode(color: col, special: .none, row: r, col: c, size: cellSize)
-                    let target = cellCenter(r: r, c: c)
-                    tile.sprite.position = CGPoint(x: target.x, y: target.y + cellSize * (1.8 + CGFloat(level.rows - r) * 0.14))
-                    tileLayer.addChild(tile.sprite)
-                    grid[r][c] = tile
-
-                    let delay = Double(level.rows - r) * 0.018 + Double(c) * 0.008
-                    let move = SKAction.move(to: target, duration: 0.28)
-                    move.timingMode = .easeOut
-                    tile.sprite.run(SKAction.sequence([SKAction.wait(forDuration: delay), move]))
+                    colorsGrid[r][c] = CandyColor(rawValue: picked) ?? .strawberry
                 }
             }
-            if let hint = findBestHint() {
-                currentHint = hint
-                return
+            if hasAnyQuickMove(in: colorsGrid) {
+                found = true
+                break
             }
         }
-        currentHint = findBestHint()
+
+        // Only allocate SKSpriteNodes once for the final valid layout
+        for r in 0..<level.rows {
+            for c in 0..<level.cols {
+                let cell = cells[r][c]
+                guard cell.active && cell.frosting == 0 else {
+                    grid[r][c] = nil
+                    continue
+                }
+                let tile = TileNode(color: colorsGrid[r][c], special: .none, row: r, col: c, size: cellSize)
+                let target = cellCenter(r: r, c: c)
+                tile.sprite.position = CGPoint(x: target.x, y: target.y + cellSize * (1.2 + CGFloat(level.rows - r) * 0.1))
+                tile.sprite.alpha = 0.0
+                tileLayer.addChild(tile.sprite)
+                grid[r][c] = tile
+
+                let delay = Double(level.rows - r) * 0.014 + Double(c) * 0.006
+                let move = SKAction.move(to: target, duration: 0.28)
+                move.timingFunction = Self.easeOutCubic
+                let fade = SKAction.fadeIn(withDuration: 0.12)
+                tile.sprite.run(SKAction.sequence([SKAction.wait(forDuration: delay), SKAction.group([move, fade])]))
+            }
+        }
+        currentHint = found ? findBestHint() : findBestHint()
+    }
+
+    private func hasAnyQuickMove(in cGrid: [[CandyColor]]) -> Bool {
+        func wouldMatch(_ r: Int, _ c: Int, _ col: CandyColor) -> Bool {
+            var h = 1
+            var cc = c - 1
+            while cc >= 0 && cells[r][cc].active && cells[r][cc].frosting == 0 && cGrid[r][cc] == col { h += 1; cc -= 1 }
+            cc = c + 1
+            while cc < level.cols && cells[r][cc].active && cells[r][cc].frosting == 0 && cGrid[r][cc] == col { h += 1; cc += 1 }
+            if h >= 3 { return true }
+
+            var v = 1
+            var rr = r - 1
+            while rr >= 0 && cells[rr][c].active && cells[rr][c].frosting == 0 && cGrid[rr][c] == col { v += 1; rr -= 1 }
+            rr = r + 1
+            while rr < level.rows && cells[rr][c].active && cells[rr][c].frosting == 0 && cGrid[rr][c] == col { v += 1; rr += 1 }
+            return v >= 3
+        }
+
+        var g = cGrid
+        for r in 0..<level.rows {
+            for c in 0..<level.cols {
+                guard cells[r][c].active && cells[r][c].frosting == 0 else { continue }
+                if c + 1 < level.cols && cells[r][c + 1].active && cells[r][c + 1].frosting == 0 {
+                    let a = g[r][c], b = g[r][c + 1]
+                    if a != b {
+                        g[r][c] = b; g[r][c + 1] = a
+                        let ok = wouldMatch(r, c, b) || wouldMatch(r, c + 1, a)
+                        g[r][c] = a; g[r][c + 1] = b
+                        if ok { return true }
+                    }
+                }
+                if r + 1 < level.rows && cells[r + 1][c].active && cells[r + 1][c].frosting == 0 {
+                    let a = g[r][c], b = g[r + 1][c]
+                    if a != b {
+                        g[r][c] = b; g[r + 1][c] = a
+                        let ok = wouldMatch(r, c, b) || wouldMatch(r + 1, c, a)
+                        g[r][c] = a; g[r + 1][c] = b
+                        if ok { return true }
+                    }
+                }
+            }
+        }
+        return false
     }
 
     // MARK: - Touch Handling
 
     override func touchesBegan(_ touches: Set<UITouch>, with event: UIEvent?) {
-        wakeFPS()
         NativeAudioEngine.shared.ensureRunningAndPlayMusic()
         guard status == .playing, !busy, let touch = touches.first else { return }
         let pt = touch.location(in: self)
@@ -388,7 +541,6 @@ final class Match3Scene: SKScene {
         if abs(dx) > abs(dy) {
             tc += dx > 0 ? 1 : -1
         } else {
-            // SpriteKit Y is upward, so dragging up (+dy) goes to row - 1
             tr += dy > 0 ? -1 : 1
         }
 
@@ -415,7 +567,6 @@ final class Match3Scene: SKScene {
     // MARK: - Hint & Shuffle
 
     func triggerHint() {
-        wakeFPS()
         NativeAudioEngine.shared.ensureRunningAndPlayMusic()
         guard status == .playing, !busy else { return }
         if let hint = findBestHint() {
@@ -431,10 +582,12 @@ final class Match3Scene: SKScene {
     }
 
     func shuffleBoard() {
-        wakeFPS()
         guard status == .playing, !busy else { return }
         var coords: [(r: Int, c: Int)] = []
         var tiles: [TileNode] = []
+        coords.reserveCapacity(64)
+        tiles.reserveCapacity(64)
+
         for r in 0..<level.rows {
             for c in 0..<level.cols {
                 if let t = grid[r][c], cells[r][c].active, cells[r][c].frosting == 0 {
@@ -492,8 +645,8 @@ final class Match3Scene: SKScene {
         }
 
         for (idx, coord) in coords.enumerated() {
-            let act = SKAction.move(to: cellCenter(r: coord.r, c: coord.c), duration: 0.25)
-            act.timingMode = .easeInEaseOut
+            let act = SKAction.move(to: cellCenter(r: coord.r, c: coord.c), duration: 0.28)
+            act.timingFunction = Self.easeInOutCubic
             tiles[idx].sprite.run(act)
         }
 
@@ -501,7 +654,7 @@ final class Match3Scene: SKScene {
         emitSnapshot()
 
         run(SKAction.sequence([
-            SKAction.wait(forDuration: 0.6),
+            SKAction.wait(forDuration: 0.52),
             SKAction.run { [weak self] in
                 self?.shuffling = false
                 self?.message = nil
@@ -527,8 +680,8 @@ final class Match3Scene: SKScene {
 
         let moveA = SKAction.move(to: cellCenter(r: r2, c: c2), duration: 0.14)
         let moveB = SKAction.move(to: cellCenter(r: r1, c: c1), duration: 0.14)
-        moveA.timingMode = .easeOut
-        moveB.timingMode = .easeOut
+        moveA.timingFunction = Self.easeOutCubic
+        moveB.timingFunction = Self.easeOutCubic
         a.sprite.run(moveA)
         b.sprite.run(moveB) { [weak self] in
             self?.finishSwap(r1: r1, c1: c1, r2: r2, c2: c2, tileA: a, tileB: b)
@@ -547,13 +700,12 @@ final class Match3Scene: SKScene {
             haptics.impactOccurred()
             triggerSpecialCombo(r1: r1, c1: c1, r2: r2, c2: c2, a: tileA, b: tileB)
             emitSnapshot()
-            scheduleGravityStep(delay: 0.22)
+            scheduleGravityStep(delay: 0.21)
             return
         }
 
         let groups = findMatchGroups(preferA: (r2, c2), preferB: (r1, c1))
         if groups.isEmpty {
-            // Revert invalid swap
             grid[r1][c1] = tileA
             grid[r2][c2] = tileB
             tileA.row = r1; tileA.col = c1
@@ -562,12 +714,11 @@ final class Match3Scene: SKScene {
 
             let revA = SKAction.move(to: cellCenter(r: r1, c: c1), duration: 0.14)
             let revB = SKAction.move(to: cellCenter(r: r2, c: c2), duration: 0.14)
-            revA.timingMode = .easeOut
-            revB.timingMode = .easeOut
+            revA.timingFunction = Self.easeOutCubic
+            revB.timingFunction = Self.easeOutCubic
             tileA.sprite.run(revA)
             tileB.sprite.run(revB) { [weak self] in
                 self?.busy = false
-                self?.enterIdleFPSIfReady()
             }
             return
         }
@@ -577,7 +728,26 @@ final class Match3Scene: SKScene {
         haptics.impactOccurred()
         clearMatchGroups(groups)
         emitSnapshot()
-        scheduleGravityStep(delay: 0.17)
+        scheduleGravityStep(delay: 0.16)
+    }
+
+    private func quickMatchesAt(_ r: Int, _ c: Int) -> Bool {
+        guard let t = grid[r][c], t.special != .colorBomb else { return false }
+        let col = t.color
+
+        var h = 1
+        var cc = c - 1
+        while cc >= 0, let nt = grid[r][cc], nt.special != .colorBomb, nt.color == col { h += 1; cc -= 1 }
+        cc = c + 1
+        while cc < level.cols, let nt = grid[r][cc], nt.special != .colorBomb, nt.color == col { h += 1; cc += 1 }
+        if h >= 3 { return true }
+
+        var v = 1
+        var rr = r - 1
+        while rr >= 0, let nt = grid[rr][c], nt.special != .colorBomb, nt.color == col { v += 1; rr -= 1 }
+        rr = r + 1
+        while rr < level.rows, let nt = grid[rr][c], nt.special != .colorBomb, nt.color == col { v += 1; rr += 1 }
+        return v >= 3
     }
 
     private func findMatchGroups(
@@ -645,7 +815,7 @@ final class Match3Scene: SKScene {
                 }
             }
 
-            var cellKeys = Set<String>()
+            cellKeySet.removeAll(keepingCapacity: true)
             var merged: [(r: Int, c: Int)] = []
             var hasH = false
             var hasV = false
@@ -654,8 +824,7 @@ final class Match3Scene: SKScene {
                 if item.isHoriz { hasH = true } else { hasV = true }
                 maxLen = max(maxLen, item.cells.count)
                 for p in item.cells {
-                    let k = "\(p.r),\(p.c)"
-                    if cellKeys.insert(k).inserted {
+                    if cellKeySet.insert(pack(p.r, p.c)).inserted {
                         merged.append(p)
                     }
                 }
@@ -667,9 +836,9 @@ final class Match3Scene: SKScene {
             else if maxLen == 4 { special = hasH ? .stripedV : .stripedH }
 
             var spawn = merged[merged.count / 2]
-            if let pa = preferA, cellKeys.contains("\(pa.r),\(pa.c)") {
+            if let pa = preferA, cellKeySet.contains(pack(pa.r, pa.c)) {
                 spawn = pa
-            } else if let pb = preferB, cellKeys.contains("\(pb.r),\(pb.c)") {
+            } else if let pb = preferB, cellKeySet.contains(pack(pb.r, pb.c)) {
                 spawn = pb
             }
 
@@ -685,10 +854,10 @@ final class Match3Scene: SKScene {
     }
 
     private func triggerSpecialCombo(r1: Int, c1: Int, r2: Int, c2: Int, a: TileNode, b: TileNode) {
-        var clearKeys = Set<String>()
+        var clearKeys = Set<Int>(minimumCapacity: 64)
         func addCell(_ r: Int, _ c: Int) {
             if r >= 0, c >= 0, r < level.rows, c < level.cols, cells[r][c].active {
-                clearKeys.insert("\(r),\(c)")
+                clearKeys.insert(pack(r, c))
             }
         }
 
@@ -705,7 +874,7 @@ final class Match3Scene: SKScene {
                 for c in 0..<level.cols { addCell(r, c) }
             }
             spawnRing(at: center, maxRadius: cellSize * 5.2, color: UIColor(hex: 0xFFF3B0), duration: 0.55)
-            spawnFloat(at: center, text: "Siêu nổ cầu vồng!", color: UIColor(hex: 0xFFE066), scale: 1.25)
+            spawnFloat(at: center, text: "Siêu nổ cầu vồng!", colorHex: 0xFFE066, scale: 1.2)
             NativeAudioEngine.shared.sfxColorBomb()
             NativeAudioEngine.shared.sfxBomb()
         } else if isBombA || isBombB {
@@ -720,7 +889,7 @@ final class Match3Scene: SKScene {
                 for c in 0..<level.cols {
                     if let t = grid[r][c], t.color == targetColor {
                         let pt = cellCenter(r: r, c: c)
-                        spawnBeam(from: bombPos, to: pt, color: UIColor(hex: targetColor.lightHex), width: 4.5)
+                        spawnBeam(from: bombPos, to: pt, color: UIColor(hex: targetColor.lightHex), width: 10)
                         if transform == .stripedH || transform == .stripedV {
                             t.special = Bool.random() ? .stripedH : .stripedV
                         } else if transform == .wrapped {
@@ -730,38 +899,38 @@ final class Match3Scene: SKScene {
                     }
                 }
             }
-            spawnFloat(at: center, text: "Bão cầu vồng!", color: UIColor(hex: targetColor.lightHex), scale: 1.2)
+            spawnFloat(at: center, text: "Bão cầu vồng!", colorHex: 0xFFE066, scale: 1.16)
         } else if isWrapA && isWrapB {
             for dr in -2...2 {
                 for dc in -2...2 { addCell(r2 + dr, c2 + dc) }
             }
             spawnRing(at: center, maxRadius: cellSize * 3.1, color: UIColor(hex: 0xFFE08A), duration: 0.45)
-            spawnFloat(at: center, text: "Đại nổ 5×5!", color: UIColor(hex: 0xFFD166), scale: 1.2)
+            spawnFloat(at: center, text: "Đại nổ 5×5!", colorHex: 0xFFD166, scale: 1.16)
             NativeAudioEngine.shared.sfxBomb()
         } else if (isStripeA && isWrapB) || (isWrapA && isStripeB) {
             for dr in -1...1 {
                 let rr = r2 + dr
                 if rr >= 0 && rr < level.rows {
                     for c in 0..<level.cols { addCell(rr, c) }
-                    spawnBeamRow(r: rr, color: .white, width: 12)
+                    spawnBeamRow(r: rr, color: .white, width: 20)
                 }
             }
             for dc in -1...1 {
                 let cc = c2 + dc
                 if cc >= 0 && cc < level.cols {
                     for r in 0..<level.rows { addCell(r, cc) }
-                    spawnBeamCol(c: cc, color: .white, width: 12)
+                    spawnBeamCol(c: cc, color: .white, width: 20)
                 }
             }
-            spawnFloat(at: center, text: "Chữ thập ánh sáng!", color: .white, scale: 1.18)
+            spawnFloat(at: center, text: "Chữ thập ánh sáng!", colorHex: 0xFFFFFF, scale: 1.14)
             NativeAudioEngine.shared.sfxStriped()
             NativeAudioEngine.shared.sfxBomb()
         } else if isStripeA && isStripeB {
             for c in 0..<level.cols { addCell(r2, c) }
             for r in 0..<level.rows { addCell(r, c2) }
-            spawnBeamRow(r: r2, color: UIColor(hex: a.color.lightHex), width: 10)
-            spawnBeamCol(c: c2, color: UIColor(hex: b.color.lightHex), width: 10)
-            spawnFloat(at: center, text: "Tia chữ thập!", color: .white, scale: 1.12)
+            spawnBeamRow(r: r2, color: UIColor(hex: a.color.lightHex), width: 18)
+            spawnBeamCol(c: c2, color: UIColor(hex: b.color.lightHex), width: 18)
+            spawnFloat(at: center, text: "Tia chữ thập!", colorHex: 0xFFFFFF, scale: 1.1)
             NativeAudioEngine.shared.sfxStriped()
         }
 
@@ -769,11 +938,11 @@ final class Match3Scene: SKScene {
     }
 
     private func clearMatchGroups(_ groups: [MatchGroup]) {
-        var clearKeys = Set<String>()
+        var clearKeys = Set<Int>(minimumCapacity: 32)
         var spawns: [(r: Int, c: Int, color: CandyColor, special: SpecialType)] = []
 
         for g in groups {
-            for p in g.cells { clearKeys.insert("\(p.r),\(p.c)") }
+            for p in g.cells { clearKeys.insert(pack(p.r, p.c)) }
             if g.specialToSpawn != .none {
                 spawns.append((g.spawnR, g.spawnC, g.color, g.specialToSpawn))
             }
@@ -785,84 +954,85 @@ final class Match3Scene: SKScene {
             let text = combo >= labels.count ? "Thần kỳ!" : labels[max(2, min(combo, labels.count - 1))]
             let first = groups[0].cells[0]
             let pt = cellCenter(r: first.r, c: first.c)
-            spawnFloat(at: CGPoint(x: pt.x, y: pt.y + cellSize * 0.35), text: text, color: UIColor(hex: 0xFFF3B0), scale: 1.14)
+            spawnFloat(at: CGPoint(x: pt.x, y: pt.y + cellSize * 0.35), text: text, colorHex: 0xFFF3B0, scale: 1.1)
         }
 
         executeClearSet(initialKeys: clearKeys, spawns: spawns)
     }
 
     private func executeClearSet(
-        initialKeys: Set<String>,
+        initialKeys: Set<Int>,
         spawns: [(r: Int, c: Int, color: CandyColor, special: SpecialType)]
     ) {
-        let spawnKeys = Set(spawns.map { "\($0.r),\($0.c)" })
+        var spawnKeys = Set<Int>(minimumCapacity: spawns.count)
+        for s in spawns { spawnKeys.insert(pack(s.r, s.c)) }
+
         var queue = Array(initialKeys)
         var processed = initialKeys
-        var frostingHits = Set<String>()
+        var frostingHits = Set<Int>()
 
         var idx = 0
         while idx < queue.count {
             let key = queue[idx]; idx += 1
-            let parts = key.split(separator: ",")
-            let r = Int(parts[0])!
-            let c = Int(parts[1])!
+            let r = unpackR(key)
+            let c = unpackC(key)
 
-            for (dr, dc) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                let nr = r + dr, nc = c + dc
-                if nr >= 0, nc >= 0, nr < level.rows, nc < level.cols, cells[nr][nc].frosting > 0 {
-                    frostingHits.insert("\(nr),\(nc)")
-                }
-            }
+            if r > 0 && cells[r - 1][c].frosting > 0 { frostingHits.insert(pack(r - 1, c)) }
+            if r + 1 < level.rows && cells[r + 1][c].frosting > 0 { frostingHits.insert(pack(r + 1, c)) }
+            if c > 0 && cells[r][c - 1].frosting > 0 { frostingHits.insert(pack(r, c - 1)) }
+            if c + 1 < level.cols && cells[r][c + 1].frosting > 0 { frostingHits.insert(pack(r, c + 1)) }
 
             guard let tile = grid[r][c], !spawnKeys.contains(key) else { continue }
             switch tile.special {
             case .stripedH:
-                spawnBeamRow(r: r, color: UIColor(hex: tile.color.lightHex), width: 10)
+                spawnBeamRow(r: r, color: UIColor(hex: tile.color.lightHex), width: 18)
                 NativeAudioEngine.shared.sfxStriped()
                 for cc in 0..<level.cols where cells[r][cc].active {
-                    let nk = "\(r),\(cc)"
+                    let nk = pack(r, cc)
                     if processed.insert(nk).inserted { queue.append(nk) }
                 }
             case .stripedV:
-                spawnBeamCol(c: c, color: UIColor(hex: tile.color.lightHex), width: 10)
+                spawnBeamCol(c: c, color: UIColor(hex: tile.color.lightHex), width: 18)
                 NativeAudioEngine.shared.sfxStriped()
                 for rr in 0..<level.rows where cells[rr][c].active {
-                    let nk = "\(rr),\(c)"
+                    let nk = pack(rr, c)
                     if processed.insert(nk).inserted { queue.append(nk) }
                 }
             case .wrapped:
                 let center = cellCenter(r: r, c: c)
-                spawnRing(at: center, maxRadius: cellSize * 1.9, color: UIColor(hex: tile.color.lightHex), duration: 0.36)
+                spawnRing(at: center, maxRadius: cellSize * 1.9, color: UIColor(hex: tile.color.lightHex), duration: 0.34)
                 NativeAudioEngine.shared.sfxBomb()
                 for dr in -1...1 {
                     for dc in -1...1 {
                         let nr = r + dr, nc = c + dc
                         if nr >= 0, nc >= 0, nr < level.rows, nc < level.cols {
-                            if cells[nr][nc].frosting > 0 { frostingHits.insert("\(nr),\(nc)") }
+                            if cells[nr][nc].frosting > 0 { frostingHits.insert(pack(nr, nc)) }
                             if cells[nr][nc].active {
-                                let nk = "\(nr),\(nc)"
+                                let nk = pack(nr, nc)
                                 if processed.insert(nk).inserted { queue.append(nk) }
                             }
                         }
                     }
                 }
             case .colorBomb:
-                var counts: [CandyColor: Int] = [:]
+                var counts = [0, 0, 0, 0, 0, 0]
                 for rr in 0..<level.rows {
                     for cc in 0..<level.cols {
                         if let tt = grid[rr][cc], tt.special != .colorBomb {
-                            counts[tt.color, default: 0] += 1
+                            counts[tt.color.rawValue] += 1
                         }
                     }
                 }
-                let bestColor = counts.max(by: { $0.value < $1.value })?.key ?? .strawberry
+                var bestIdx = 0
+                for k in 1..<counts.count where counts[k] > counts[bestIdx] { bestIdx = k }
+                let bestColor = CandyColor(rawValue: bestIdx) ?? .strawberry
                 let bombPt = cellCenter(r: r, c: c)
                 NativeAudioEngine.shared.sfxColorBomb()
                 for rr in 0..<level.rows {
                     for cc in 0..<level.cols {
                         if let tt = grid[rr][cc], tt.color == bestColor {
-                            spawnBeam(from: bombPt, to: cellCenter(r: rr, c: cc), color: UIColor(hex: bestColor.lightHex), width: 4)
-                            let nk = "\(rr),\(cc)"
+                            spawnBeam(from: bombPt, to: cellCenter(r: rr, c: cc), color: UIColor(hex: bestColor.lightHex), width: 9)
+                            let nk = pack(rr, cc)
                             if processed.insert(nk).inserted { queue.append(nk) }
                         }
                     }
@@ -873,8 +1043,7 @@ final class Match3Scene: SKScene {
         }
 
         for key in processed {
-            let parts = key.split(separator: ",")
-            let r = Int(parts[0])!, c = Int(parts[1])!
+            let r = unpackR(key), c = unpackC(key)
             if cells[r][c].frosting > 0 { frostingHits.insert(key) }
         }
 
@@ -884,13 +1053,12 @@ final class Match3Scene: SKScene {
         var clearedCount = 0
 
         for key in processed {
-            let parts = key.split(separator: ",")
-            let r = Int(parts[0])!, c = Int(parts[1])!
+            let r = unpackR(key), c = unpackC(key)
             let pt = cellCenter(r: r, c: c)
 
             if cells[r][c].ice > 0 {
                 cells[r][c].ice -= 1
-                spawnBurst(at: pt, color: UIColor(hex: 0xBAE6FD), count: 5)
+                spawnBurst(at: pt, color: UIColor(hex: 0xBAE6FD), count: 4)
                 NativeAudioEngine.shared.sfxIce()
                 if cells[r][c].ice == 0 {
                     iceRemaining = max(0, iceRemaining - 1)
@@ -908,14 +1076,14 @@ final class Match3Scene: SKScene {
             if let tile = grid[r][c] {
                 grid[r][c] = nil
                 colorCollected[tile.color, default: 0] += 1
-                let col = UIColor(hex: tile.color.primaryHex)
-                spawnBurst(at: pt, color: col, count: 6)
-                spawnRing(at: pt, maxRadius: cellSize * 0.58, color: UIColor(hex: tile.color.lightHex), duration: 0.25)
+                spawnBurst(at: pt, color: UIColor(hex: tile.color.primaryHex), count: 5)
+                spawnRing(at: pt, maxRadius: cellSize * 0.56, color: UIColor(hex: tile.color.lightHex), duration: 0.24)
 
                 let popOut = SKAction.group([
-                    SKAction.scale(to: 0.1, duration: 0.14),
-                    SKAction.fadeOut(withDuration: 0.14),
+                    SKAction.scale(to: 0.12, duration: 0.13),
+                    SKAction.fadeOut(withDuration: 0.13),
                 ])
+                popOut.timingFunction = Self.easeOutCubic
                 tile.sprite.run(SKAction.sequence([popOut, SKAction.removeFromParent()]))
 
                 gained += 60
@@ -926,12 +1094,11 @@ final class Match3Scene: SKScene {
         }
 
         for fKey in frostingHits {
-            let parts = fKey.split(separator: ",")
-            let r = Int(parts[0])!, c = Int(parts[1])!
+            let r = unpackR(fKey), c = unpackC(fKey)
             if cells[r][c].frosting > 0 {
                 let pt = cellCenter(r: r, c: c)
                 cells[r][c].frosting -= 1
-                spawnBurst(at: pt, color: UIColor(hex: 0xF3E5D0), count: 7)
+                spawnBurst(at: pt, color: UIColor(hex: 0xF3E5D0), count: 6)
                 NativeAudioEngine.shared.sfxIce()
                 if cells[r][c].frosting == 0 {
                     frostingRemaining = max(0, frostingRemaining - 1)
@@ -946,21 +1113,23 @@ final class Match3Scene: SKScene {
         }
 
         for s in spawns {
+            let scaleDown = SKAction.scale(to: 1.0, duration: 0.18)
+            scaleDown.timingFunction = Self.easeOutCubic
             if let existing = grid[s.r][s.c] {
                 existing.color = s.color
                 existing.special = s.special
                 existing.refreshTexture()
-                existing.sprite.setScale(1.35)
-                existing.sprite.run(SKAction.scale(to: 1.0, duration: 0.18))
+                existing.sprite.setScale(1.32)
+                existing.sprite.run(scaleDown)
             } else {
                 let tile = TileNode(color: s.color, special: s.special, row: s.r, col: s.c, size: cellSize)
                 tile.sprite.position = cellCenter(r: s.r, c: s.c)
-                tile.sprite.setScale(1.35)
+                tile.sprite.setScale(1.32)
                 tileLayer.addChild(tile.sprite)
                 grid[s.r][s.c] = tile
-                tile.sprite.run(SKAction.scale(to: 1.0, duration: 0.18))
+                tile.sprite.run(scaleDown)
             }
-            spawnRing(at: cellCenter(r: s.r, c: s.c), maxRadius: cellSize * 0.85, color: .white, duration: 0.32)
+            spawnRing(at: cellCenter(r: s.r, c: s.c), maxRadius: cellSize * 0.85, color: .white, duration: 0.3)
         }
 
         let mult = 1.0 + Double(combo - 1) * 0.35
@@ -970,8 +1139,8 @@ final class Match3Scene: SKScene {
             spawnFloat(
                 at: CGPoint(x: avgX / CGFloat(clearedCount), y: avgY / CGFloat(clearedCount)),
                 text: "+\(finalGain)",
-                color: .white,
-                scale: 1.0
+                colorHex: 0xFFFFFF,
+                scale: 0.96
             )
         }
     }
@@ -1003,10 +1172,10 @@ final class Match3Scene: SKScene {
                         tile.row = writeR
                         tile.col = c
                         let dist = abs(writeR - r)
-                        let dur = min(0.28, 0.12 + Double(dist) * 0.032)
+                        let dur = min(0.26, 0.12 + Double(dist) * 0.028)
                         maxFallDur = max(maxFallDur, dur)
                         let mv = SKAction.move(to: cellCenter(r: writeR, c: c), duration: dur)
-                        mv.timingMode = .easeIn
+                        mv.timingFunction = Self.easeOutCubic
                         tile.sprite.run(mv)
                     }
                     writeR -= 1
@@ -1020,22 +1189,24 @@ final class Match3Scene: SKScene {
                     let col = randomColor()
                     let tile = TileNode(color: col, special: .none, row: r, col: c, size: cellSize)
                     let target = cellCenter(r: r, c: c)
-                    let startY = boardOrigin.y + (CGFloat(level.rows) + CGFloat(spawnIdx) * 0.95) * cellSize
+                    let startY = boardOrigin.y + (CGFloat(level.rows) + CGFloat(spawnIdx) * 0.72) * cellSize
                     tile.sprite.position = CGPoint(x: target.x, y: startY)
+                    tile.sprite.alpha = 0.0
                     tileLayer.addChild(tile.sprite)
                     grid[r][c] = tile
 
-                    let dur = min(0.32, 0.16 + Double(level.rows - r + spawnIdx) * 0.025)
+                    let dur = min(0.29, 0.15 + Double(level.rows - r + spawnIdx) * 0.022)
                     maxFallDur = max(maxFallDur, dur)
                     let mv = SKAction.move(to: target, duration: dur)
-                    mv.timingMode = .easeIn
-                    tile.sprite.run(mv)
+                    mv.timingFunction = Self.easeOutCubic
+                    let fade = SKAction.fadeIn(withDuration: 0.09)
+                    tile.sprite.run(SKAction.group([mv, fade]))
                 }
             }
         }
 
         run(SKAction.sequence([
-            SKAction.wait(forDuration: maxFallDur + 0.04),
+            SKAction.wait(forDuration: maxFallDur + 0.025),
             SKAction.run { [weak self] in self?.checkAfterSettle() }
         ]))
     }
@@ -1046,7 +1217,7 @@ final class Match3Scene: SKScene {
             combo += 1
             clearMatchGroups(groups)
             emitSnapshot()
-            scheduleGravityStep(delay: 0.18)
+            scheduleGravityStep(delay: 0.16)
             return
         }
 
@@ -1074,7 +1245,6 @@ final class Match3Scene: SKScene {
             shuffleBoard()
         }
         emitSnapshot()
-        enterIdleFPSIfReady()
     }
 
     private func runBonusStep() {
@@ -1084,14 +1254,14 @@ final class Match3Scene: SKScene {
             let rr = Int.random(in: 0..<level.rows)
             let cc = Int.random(in: 0..<level.cols)
             let pt = cellCenter(r: rr, c: cc)
-            spawnBurst(at: pt, color: UIColor(hex: 0xFFE066), count: 8)
-            spawnRing(at: pt, maxRadius: cellSize * 0.85, color: UIColor(hex: 0xFFF3B0), duration: 0.3)
-            spawnFloat(at: pt, text: "+320", color: UIColor(hex: 0xFFE066), scale: 1.05)
+            spawnBurst(at: pt, color: UIColor(hex: 0xFFE066), count: 7)
+            spawnRing(at: pt, maxRadius: cellSize * 0.85, color: UIColor(hex: 0xFFF3B0), duration: 0.28)
+            spawnFloat(at: pt, text: "+320", colorHex: 0xFFE066, scale: 1.0)
             NativeAudioEngine.shared.sfxMatch(combo: min(7, ((level.moves - movesLeft) % 7) + 1))
             emitSnapshot()
 
             run(SKAction.sequence([
-                SKAction.wait(forDuration: 0.13),
+                SKAction.wait(forDuration: 0.12),
                 SKAction.run { [weak self] in self?.runBonusStep() }
             ]))
         } else {
@@ -1114,25 +1284,22 @@ final class Match3Scene: SKScene {
                 let px = boardOrigin.x + (CGFloat(i) + 0.5) * (cellSize * CGFloat(level.cols)) / 6.0
                 let py = boardOrigin.y + cellSize * CGFloat(2 + (i % 3))
                 let col = CandyColor(rawValue: i % 6) ?? .strawberry
-                spawnBurst(at: CGPoint(x: px, y: py), color: UIColor(hex: col.lightHex), count: 12)
+                spawnBurst(at: CGPoint(x: px, y: py), color: UIColor(hex: col.lightHex), count: 10)
             }
         } else {
             NativeAudioEngine.shared.sfxLose()
         }
         emitSnapshot()
-        run(SKAction.sequence([
-            SKAction.wait(forDuration: 0.9),
-            SKAction.run { [weak self] in self?.enterIdleFPSIfReady() }
-        ]))
     }
 
-    // MARK: - Hint Solver
+    // MARK: - Hint Solver (Fast Early-Exit, Zero String Allocations)
 
     private func findBestHint() -> HintMove? {
         var best: HintMove?
-        let neededColors = Set(goalsProgress().compactMap { g -> CandyColor? in
-            (g.type == .color && !g.isDone) ? g.color : nil
-        })
+        var neededMask = 0
+        for g in goalsProgress() where g.type == .color && !g.isDone {
+            if let col = g.color { neededMask |= (1 << col.rawValue) }
+        }
 
         func eval(_ r1: Int, _ c1: Int, _ r2: Int, _ c2: Int) {
             guard let a = grid[r1][c1], let b = grid[r2][c2],
@@ -1147,8 +1314,16 @@ final class Match3Scene: SKScene {
                 return
             }
 
+            if a.color == b.color { return }
+
             grid[r1][c1] = b
             grid[r2][c2] = a
+            let possible = quickMatchesAt(r1, c1) || quickMatchesAt(r2, c2)
+            guard possible else {
+                grid[r1][c1] = a
+                grid[r2][c2] = b
+                return
+            }
             let groups = findMatchGroups()
             grid[r1][c1] = a
             grid[r2][c2] = b
@@ -1163,15 +1338,14 @@ final class Match3Scene: SKScene {
                 case .stripedH, .stripedV: prio += 55
                 case .none: break
                 }
-                if neededColors.contains(g.color) { prio += 35 }
+                if (neededMask & (1 << g.color.rawValue)) != 0 { prio += 35 }
                 for cell in g.cells {
                     if cells[cell.r][cell.c].ice > 0 { prio += 28 }
-                    for (dr, dc) in [(-1, 0), (1, 0), (0, -1), (0, 1)] {
-                        let nr = cell.r + dr, nc = cell.c + dc
-                        if nr >= 0, nc >= 0, nr < level.rows, nc < level.cols, cells[nr][nc].frosting > 0 {
-                            prio += 22
-                            break
-                        }
+                    if (cell.r > 0 && cells[cell.r - 1][cell.c].frosting > 0) ||
+                       (cell.r + 1 < level.rows && cells[cell.r + 1][cell.c].frosting > 0) ||
+                       (cell.c > 0 && cells[cell.r][cell.c - 1].frosting > 0) ||
+                       (cell.c + 1 < level.cols && cells[cell.r][cell.c + 1].frosting > 0) {
+                        prio += 22
                     }
                 }
             }
@@ -1189,7 +1363,7 @@ final class Match3Scene: SKScene {
         return best
     }
 
-    // MARK: - Visual FX (Metal SpriteKit)
+    // MARK: - Pooled Metal Visual FX
 
     private func showSelectionVisual(at cell: (r: Int, c: Int)) {
         clearSelectionVisual()
@@ -1213,10 +1387,12 @@ final class Match3Scene: SKScene {
     private func showHintVisuals(_ hint: HintMove) {
         clearHintVisuals()
         let tex = CandyTextureAtlas.shared.hintTexture()
-        let pulse = SKAction.repeatForever(SKAction.sequence([
-            SKAction.scale(to: 1.12, duration: 0.42),
-            SKAction.scale(to: 0.94, duration: 0.42),
-        ]))
+        let grow = SKAction.scale(to: 1.11, duration: 0.44)
+        grow.timingFunction = Self.easeInOutCubic
+        let shrink = SKAction.scale(to: 0.94, duration: 0.44)
+        shrink.timingFunction = Self.easeInOutCubic
+        let pulse = SKAction.repeatForever(SKAction.sequence([grow, shrink]))
+
         let rA = SKSpriteNode(texture: tex, size: CGSize(width: cellSize * 0.98, height: cellSize * 0.98))
         rA.position = cellCenter(r: hint.r1, c: hint.c1)
         rA.zPosition = 16
@@ -1233,6 +1409,8 @@ final class Match3Scene: SKScene {
     }
 
     private func clearHintVisuals() {
+        hintRingA?.removeAllActions()
+        hintRingB?.removeAllActions()
         hintRingA?.removeFromParent()
         hintRingB?.removeFromParent()
         hintRingA = nil
@@ -1240,59 +1418,91 @@ final class Match3Scene: SKScene {
     }
 
     private func spawnBurst(at pt: CGPoint, color: UIColor, count: Int) {
-        // Keep particle count reasonable to prevent GPU fill-rate heat
-        let clampedCount = min(count, 10)
+        guard activeParticleCount < maxActiveParticles else { return }
+        let clampedCount = min(count, maxActiveParticles - activeParticleCount)
         for i in 0..<clampedCount {
-            let p = SKSpriteNode(
-                texture: CandyTextureAtlas.shared.particleTexture(diamond: i % 2 == 0),
-                size: CGSize(width: 8, height: 8)
-            )
+            let p = particlePool.popLast() ?? SKSpriteNode()
+            p.texture = CandyTextureAtlas.shared.particleTexture(diamond: i % 2 == 0)
+            p.size = CGSize(width: 8, height: 8)
             p.color = color
             p.colorBlendFactor = 1.0
             p.position = pt
+            p.alpha = 1.0
+            p.setScale(1.0)
             p.zPosition = 40
             fxLayer.addChild(p)
+            activeParticleCount += 1
 
             let ang = CGFloat.random(in: 0..<(CGFloat.pi * 2))
-            let dist = CGFloat.random(in: (cellSize * 0.55)...(cellSize * 1.45))
+            let dist = CGFloat.random(in: (cellSize * 0.55)...(cellSize * 1.38))
             let dx = cos(ang) * dist
-            let dy = sin(ang) * dist - cellSize * 0.28
-            let dur = TimeInterval.random(in: 0.28...0.48)
+            let dy = sin(ang) * dist - cellSize * 0.25
+            let dur = TimeInterval.random(in: 0.26...0.44)
 
             let move = SKAction.moveBy(x: dx, y: dy, duration: dur)
-            move.timingMode = .easeOut
+            move.timingFunction = Self.easeOutCubic
             let fade = SKAction.fadeOut(withDuration: dur)
             let shrink = SKAction.scale(to: 0.2, duration: dur)
-            p.run(SKAction.sequence([SKAction.group([move, fade, shrink]), SKAction.removeFromParent()]))
+            p.run(SKAction.sequence([
+                SKAction.group([move, fade, shrink]),
+                SKAction.run { [weak self, weak p] in
+                    guard let self, let p else { return }
+                    self.activeParticleCount = max(0, self.activeParticleCount - 1)
+                    self.recycleNode(p, into: &self.particlePool)
+                }
+            ]))
         }
     }
 
     private func spawnRing(at pt: CGPoint, maxRadius: CGFloat, color: UIColor, duration: TimeInterval) {
-        let ring = SKSpriteNode(texture: CandyTextureAtlas.shared.hintTexture(), size: CGSize(width: 14, height: 14))
+        let ring = ringPool.popLast() ?? SKSpriteNode()
+        ring.texture = CandyTextureAtlas.shared.hintTexture()
+        ring.size = CGSize(width: 14, height: 14)
         ring.position = pt
         ring.color = color
         ring.colorBlendFactor = 0.85
+        ring.alpha = 0.95
+        ring.setScale(1.0)
         ring.zPosition = 35
         fxLayer.addChild(ring)
 
         let targetScale = (maxRadius * 2) / 14.0
         let grow = SKAction.scale(to: targetScale, duration: duration)
-        grow.timingMode = .easeOut
+        grow.timingFunction = Self.easeOutCubic
         let fade = SKAction.fadeOut(withDuration: duration)
-        ring.run(SKAction.sequence([SKAction.group([grow, fade]), SKAction.removeFromParent()]))
+        ring.run(SKAction.sequence([
+            SKAction.group([grow, fade]),
+            SKAction.run { [weak self, weak ring] in
+                guard let self, let ring else { return }
+                self.recycleNode(ring, into: &self.ringPool)
+            }
+        ]))
     }
 
     private func spawnBeam(from p1: CGPoint, to p2: CGPoint, color: UIColor, width: CGFloat) {
         let dx = p2.x - p1.x
         let dy = p2.y - p1.y
         let len = max(1, hypot(dx, dy))
-        let beam = SKSpriteNode(color: color, size: CGSize(width: len, height: width))
+        let beam = beamPool.popLast() ?? SKSpriteNode()
+        beam.texture = CandyTextureAtlas.shared.glowBeamTexture()
+        beam.size = CGSize(width: len, height: width)
+        beam.color = color
+        beam.colorBlendFactor = 0.85
         beam.position = CGPoint(x: (p1.x + p2.x) / 2, y: (p1.y + p2.y) / 2)
         beam.zRotation = atan2(dy, dx)
-        beam.zPosition = 38
+        beam.alpha = 1.0
+        beam.setScale(1.0)
         beam.blendMode = .add
+        beam.zPosition = 38
         fxLayer.addChild(beam)
-        beam.run(SKAction.sequence([SKAction.fadeOut(withDuration: 0.25), SKAction.removeFromParent()]))
+
+        beam.run(SKAction.sequence([
+            SKAction.fadeOut(withDuration: 0.24),
+            SKAction.run { [weak self, weak beam] in
+                guard let self, let beam else { return }
+                self.recycleNode(beam, into: &self.beamPool)
+            }
+        ]))
     }
 
     private func spawnBeamRow(r: Int, color: UIColor, width: CGFloat) {
@@ -1307,26 +1517,43 @@ final class Match3Scene: SKScene {
         spawnBeam(from: p1, to: p2, color: color, width: width)
     }
 
-    private func spawnFloat(at pt: CGPoint, text: String, color: UIColor, scale: CGFloat) {
-        let label = SKLabelNode(text: text)
-        label.fontName = "AvenirNext-Bold"
-        label.fontSize = max(15, cellSize * 0.34) * scale
-        label.fontColor = color
-        label.position = pt
-        label.zPosition = 45
-        fxLayer.addChild(label)
+    private func spawnFloat(at pt: CGPoint, text: String, colorHex: UInt32, scale: CGFloat) {
+        let tex = CandyTextureAtlas.shared.textTexture(for: text, colorHex: colorHex)
+        let texSize = tex.size()
+        guard texSize.height > 0 else { return }
 
-        let rise = SKAction.moveBy(x: 0, y: cellSize * 0.75, duration: 0.78)
-        rise.timingMode = .easeOut
-        let fade = SKAction.sequence([SKAction.wait(forDuration: 0.35), SKAction.fadeOut(withDuration: 0.43)])
-        label.run(SKAction.sequence([SKAction.group([rise, fade]), SKAction.removeFromParent()]))
+        let targetHeight = max(20, cellSize * 0.44) * scale
+        let aspect = texSize.width / texSize.height
+
+        let node = floatPool.popLast() ?? SKSpriteNode()
+        node.texture = tex
+        node.size = CGSize(width: targetHeight * aspect, height: targetHeight)
+        node.position = pt
+        node.alpha = 1.0
+        node.colorBlendFactor = 0.0
+        node.setScale(0.86)
+        node.zPosition = 45
+        fxLayer.addChild(node)
+
+        let popUp = SKAction.scale(to: 1.0, duration: 0.14)
+        popUp.timingFunction = Self.easeOutCubic
+        let rise = SKAction.moveBy(x: 0, y: cellSize * 0.72, duration: 0.72)
+        rise.timingFunction = Self.easeOutCubic
+        let fade = SKAction.sequence([SKAction.wait(forDuration: 0.34), SKAction.fadeOut(withDuration: 0.38)])
+        node.run(SKAction.sequence([
+            SKAction.group([popUp, rise, fade]),
+            SKAction.run { [weak self, weak node] in
+                guard let self, let node else { return }
+                self.recycleNode(node, into: &self.floatPool)
+            }
+        ]))
     }
 
-    // MARK: - Frame Update (Thermal Idle Check + Idle Auto-Hint)
+    // MARK: - Frame Update (Auto-Hint Only, Always Silky 60fps)
 
     override func update(_ currentTime: TimeInterval) {
         if lastUpdateTime == 0 { lastUpdateTime = currentTime }
-        let dt = min(0.25, max(0.001, currentTime - lastUpdateTime))
+        let dt = min(0.05, max(0.001, currentTime - lastUpdateTime))
         lastUpdateTime = currentTime
 
         if status == .playing && !busy {
@@ -1335,12 +1562,9 @@ final class Match3Scene: SKScene {
                 if currentHint == nil { currentHint = findBestHint() }
                 if let hint = currentHint {
                     hintActive = true
-                    wakeFPS()
                     showHintVisuals(hint)
                     emitSnapshot()
                 }
-            } else if !hintActive && fxLayer.children.isEmpty {
-                enterIdleFPSIfReady()
             }
         }
     }

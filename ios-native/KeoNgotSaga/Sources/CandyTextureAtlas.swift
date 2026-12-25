@@ -1,14 +1,20 @@
 import SpriteKit
 import UIKit
 
-/// Pre-renders all candy shapes, special variants, ice tiles, frosting blocks, and sparkle particles
-/// once into GPU-backed SKTextures so Metal renders 64+ board sprites in batched draw calls with <1% GPU load.
+/// Pre-renders all candy shapes, special variants, ice tiles, frosting blocks, particles,
+/// beams, and combo callouts once into GPU-backed SKTextures so Metal renders the entire
+/// board in batched draw calls at a locked 60fps with minimal GPU/CPU load.
 final class CandyTextureAtlas {
     static let shared = CandyTextureAtlas()
 
     private struct CandyKey: Hashable {
         let color: CandyColor
         let special: SpecialType
+    }
+
+    private struct TextKey: Hashable {
+        let text: String
+        let colorHex: UInt32
     }
 
     private var candyTextures: [CandyKey: SKTexture] = [:]
@@ -22,11 +28,24 @@ final class CandyTextureAtlas {
     private var particleCircleTexture: SKTexture?
     private var particleDiamondTexture: SKTexture?
     private var hintRingTexture: SKTexture?
+    private var beamTexture: SKTexture?
+    private var textTextureCache: [TextKey: SKTexture] = [:]
 
     private let texSize: CGFloat = 128
 
     private init() {
         prebakeAll()
+    }
+
+    func warmUp() {
+        // Accessing shared triggers init() once
+    }
+
+    private func makeTexture(from image: UIImage) -> SKTexture {
+        let tex = SKTexture(image: image)
+        tex.filteringMode = .linear
+        tex.usesMipmaps = false
+        return tex
     }
 
     private func prebakeAll() {
@@ -40,11 +59,31 @@ final class CandyTextureAtlas {
         particleCircleTexture = renderParticleTexture(diamond: false)
         particleDiamondTexture = renderParticleTexture(diamond: true)
         hintRingTexture = renderHintRingTexture()
+        beamTexture = renderBeamTexture()
 
         for color in CandyColor.allCases {
             for special in [SpecialType.none, .stripedH, .stripedV, .wrapped] {
                 candyTextures[CandyKey(color: color, special: special)] = renderCandyTexture(color: color, special: special)
             }
+        }
+
+        // Pre-bake common Vietnamese combo callouts so mid-cascade pops have zero CoreText spikes
+        let callouts: [(String, UInt32)] = [
+            ("Ngọt ngào!", 0xFFF3B0),
+            ("Tuyệt vời!", 0xFFF3B0),
+            ("Xuất sắc!", 0xFFF3B0),
+            ("Siêu phẩm!", 0xFFF3B0),
+            ("Huyền thoại!", 0xFFF3B0),
+            ("Thần kỳ!", 0xFFF3B0),
+            ("Siêu nổ cầu vồng!", 0xFFE066),
+            ("Bão cầu vồng!", 0xFFE066),
+            ("Đại nổ 5×5!", 0xFFD166),
+            ("Chữ thập ánh sáng!", 0xFFFFFF),
+            ("Tia chữ thập!", 0xFFFFFF),
+            ("+320", 0xFFE066),
+        ]
+        for (text, hex) in callouts {
+            _ = textTexture(for: text, colorHex: hex)
         }
     }
 
@@ -79,6 +118,41 @@ final class CandyTextureAtlas {
         hintRingTexture ?? SKTexture()
     }
 
+    func glowBeamTexture() -> SKTexture {
+        beamTexture ?? SKTexture()
+    }
+
+    func textTexture(for text: String, colorHex: UInt32) -> SKTexture {
+        let key = TextKey(text: text, colorHex: colorHex)
+        if let cached = textTextureCache[key] {
+            return cached
+        }
+        // Cap cache growth cleanly to keep memory tiny
+        if textTextureCache.count > 120 {
+            textTextureCache.removeAll(keepingCapacity: true)
+        }
+        let font = UIFont.systemFont(ofSize: 44, weight: .heavy)
+        let strokeAttrs: [NSAttributedString.Key: Any] = [
+            .font: font,
+            .foregroundColor: UIColor(hex: colorHex),
+            .strokeColor: UIColor(red: 0.1, green: 0.04, blue: 0.14, alpha: 0.92),
+            .strokeWidth: -6.0,
+        ]
+        let nsText = text as NSString
+        let measured = nsText.size(withAttributes: strokeAttrs)
+        let padX: CGFloat = 14
+        let padY: CGFloat = 8
+        let imgSize = CGSize(width: ceil(measured.width + padX * 2), height: ceil(measured.height + padY * 2))
+
+        let img = makeImage(imgSize) { _ in
+            let rect = CGRect(x: padX, y: padY, width: measured.width, height: measured.height)
+            nsText.draw(in: rect, withAttributes: strokeAttrs)
+        }
+        let tex = makeTexture(from: img)
+        textTextureCache[key] = tex
+        return tex
+    }
+
     private func makeImage(_ size: CGSize, draw: (CGContext) -> Void) -> UIImage {
         let format = UIGraphicsImageRendererFormat()
         format.scale = 1.0
@@ -87,6 +161,25 @@ final class CandyTextureAtlas {
         return renderer.image { ctx in
             draw(ctx.cgContext)
         }
+    }
+
+    private func renderBeamTexture() -> SKTexture {
+        let w: CGFloat = 64
+        let h: CGFloat = 32
+        let img = makeImage(CGSize(width: w, height: h)) { ctx in
+            let cs = CGColorSpaceCreateDeviceRGB()
+            let colors: [CGColor] = [
+                UIColor(white: 1.0, alpha: 0.0).cgColor,
+                UIColor(white: 1.0, alpha: 0.65).cgColor,
+                UIColor(white: 1.0, alpha: 1.0).cgColor,
+                UIColor(white: 1.0, alpha: 0.65).cgColor,
+                UIColor(white: 1.0, alpha: 0.0).cgColor,
+            ]
+            if let grad = CGGradient(colorsSpace: cs, colors: colors as CFArray, locations: [0, 0.3, 0.5, 0.7, 1.0]) {
+                ctx.drawLinearGradient(grad, start: CGPoint(x: 0, y: 0), end: CGPoint(x: 0, y: h), options: [])
+            }
+        }
+        return makeTexture(from: img)
     }
 
     private func renderCellTexture(isAlt: Bool) -> SKTexture {
@@ -104,7 +197,7 @@ final class CandyTextureAtlas {
             ctx.setLineWidth(2.0)
             ctx.strokePath()
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 
     private func renderIceTexture(strength: Int) -> SKTexture {
@@ -148,7 +241,7 @@ final class CandyTextureAtlas {
                 ctx.strokePath()
             }
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 
     private func renderFrostingTexture(strength: Int) -> SKTexture {
@@ -158,7 +251,6 @@ final class CandyTextureAtlas {
             let rect = CGRect(x: pad, y: pad, width: s - pad * 2, height: s - pad * 2)
             let path = UIBezierPath(roundedRect: rect, cornerRadius: s * 0.2)
 
-            // Subtle drop shadow
             ctx.saveGState()
             ctx.translateBy(x: 0, y: s * 0.035)
             ctx.addPath(path.cgPath)
@@ -209,7 +301,7 @@ final class CandyTextureAtlas {
                 ctx.strokePath()
             }
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 
     private func renderColorBombTexture() -> SKTexture {
@@ -218,11 +310,9 @@ final class CandyTextureAtlas {
         let img = makeImage(CGSize(width: s, height: s)) { ctx in
             ctx.translateBy(x: s / 2, y: s / 2)
 
-            // Contact shadow
             ctx.setFillColor(UIColor(white: 0, alpha: 0.35).cgColor)
             ctx.fillEllipse(in: CGRect(x: -r * 0.92, y: -r * 0.72, width: r * 1.84, height: r * 1.72))
 
-            // Cocoa gradient sphere
             let circle = UIBezierPath(ovalIn: CGRect(x: -r * 0.88, y: -r * 0.88, width: r * 1.76, height: r * 1.76))
             ctx.saveGState()
             ctx.addPath(circle.cgPath)
@@ -261,7 +351,7 @@ final class CandyTextureAtlas {
             ctx.setFillColor(UIColor.white.cgColor)
             ctx.fillEllipse(in: CGRect(x: -r * 0.24, y: -r * 0.24, width: r * 0.48, height: r * 0.48))
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 
     private func candyPath(for color: CandyColor, radius r: CGFloat) -> UIBezierPath {
@@ -330,7 +420,6 @@ final class CandyTextureAtlas {
                 ctx.strokePath()
             }
 
-            // Ground contact shadow
             ctx.saveGState()
             ctx.translateBy(x: 0, y: r * 0.11)
             let shadowPath = candyPath(for: color, radius: r * 0.97)
@@ -339,7 +428,6 @@ final class CandyTextureAtlas {
             ctx.fillPath()
             ctx.restoreGState()
 
-            // Candy gradient body
             let bodyPath = candyPath(for: color, radius: r)
             ctx.saveGState()
             ctx.addPath(bodyPath.cgPath)
@@ -359,7 +447,6 @@ final class CandyTextureAtlas {
                 )
             }
 
-            // Satin stripes for striped special candies
             if special == .stripedH || special == .stripedV {
                 ctx.setFillColor(UIColor(white: 1.0, alpha: 0.84).cgColor)
                 for i in 0..<3 {
@@ -372,7 +459,6 @@ final class CandyTextureAtlas {
                 }
             }
 
-            // Specular highlight
             ctx.saveGState()
             ctx.translateBy(x: -r * 0.28, y: -r * 0.36)
             ctx.rotate(by: -0.55)
@@ -384,13 +470,11 @@ final class CandyTextureAtlas {
             ctx.fillEllipse(in: CGRect(x: r * 0.14, y: -r * 0.50, width: r * 0.16, height: r * 0.16))
             ctx.restoreGState()
 
-            // Rim
             ctx.addPath(bodyPath.cgPath)
             ctx.setStrokeColor(UIColor(white: 1.0, alpha: 0.46).cgColor)
             ctx.setLineWidth(3.0)
             ctx.strokePath()
 
-            // Strawberry gold crown leaf
             if color == .strawberry {
                 let crown = UIBezierPath()
                 crown.move(to: CGPoint(x: -r * 0.34, y: -r * 0.62))
@@ -408,7 +492,6 @@ final class CandyTextureAtlas {
                 ctx.strokePath()
             }
 
-            // Directional arrowheads for striped candies
             if special == .stripedH || special == .stripedV {
                 ctx.setFillColor(UIColor.white.cgColor)
                 ctx.setStrokeColor(UIColor(hex: color.darkHex).cgColor)
@@ -439,7 +522,7 @@ final class CandyTextureAtlas {
                 ctx.strokePath()
             }
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 
     private func renderParticleTexture(diamond: Bool) -> SKTexture {
@@ -454,7 +537,7 @@ final class CandyTextureAtlas {
                 ctx.fillEllipse(in: CGRect(x: 3, y: 3, width: s - 6, height: s - 6))
             }
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 
     private func renderHintRingTexture() -> SKTexture {
@@ -467,6 +550,6 @@ final class CandyTextureAtlas {
             ctx.setLineWidth(6.0)
             ctx.strokeEllipse(in: rect)
         }
-        return SKTexture(image: img)
+        return makeTexture(from: img)
     }
 }

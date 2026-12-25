@@ -1,5 +1,9 @@
 import { gameAudio } from './audio';
-import { drawBoardCell, drawCandy, drawFrostingBlock } from './candyArt';
+import {
+  drawBoardCellCached,
+  drawCandyCached,
+  drawFrostingBlockCached,
+} from './candyArt';
 import {
   CANDY_META,
   type CandyColor,
@@ -1642,7 +1646,7 @@ export class Match3Engine {
         if (!cell.active) continue;
         const x = this.boardX + c * this.cellSize;
         const y = this.boardY + r * this.cellSize;
-        drawBoardCell(ctx, x, y, this.cellSize, (r + c) % 2 === 0, cell.ice);
+        drawBoardCellCached(ctx, x, y, this.cellSize, (r + c) % 2 === 0, cell.ice);
       }
     }
 
@@ -1685,7 +1689,7 @@ export class Match3Engine {
         const cell = this.cells[r][c];
         if (!cell.active) continue;
         if (cell.frosting > 0) {
-          drawFrostingBlock(
+          drawFrostingBlockCached(
             ctx,
             this.boardX + c * this.cellSize,
             this.boardY + r * this.cellSize,
@@ -1714,7 +1718,7 @@ export class Match3Engine {
         ctx.save();
         ctx.translate(cx, cy);
         ctx.scale(scale + squash, scale - squash * 0.85);
-        drawCandy(ctx, 0, 0, this.cellSize, tile.color, tile.special, this.elapsed, isSelected);
+        drawCandyCached(ctx, 0, 0, this.cellSize, tile.color, tile.special, isSelected);
         ctx.restore();
       }
     }
@@ -1744,19 +1748,20 @@ export class Match3Engine {
       ctx.restore();
     }
 
-    // 5. Laser beams & lightning arcs
+    // 5. Laser beams & lightning arcs (fast layered glow without expensive shadowBlur)
     for (const b of this.beams) {
       const a = b.life / b.maxLife;
       ctx.save();
-      ctx.globalAlpha = a;
-      ctx.strokeStyle = b.color;
-      ctx.lineWidth = b.width * a;
       ctx.lineCap = 'round';
-      ctx.shadowColor = b.color;
-      ctx.shadowBlur = 14;
+      ctx.globalAlpha = a * 0.38;
+      ctx.strokeStyle = b.color;
+      ctx.lineWidth = b.width * a * 2.1;
       ctx.beginPath();
       ctx.moveTo(b.x1, b.y1);
       ctx.lineTo(b.x2, b.y2);
+      ctx.stroke();
+      ctx.globalAlpha = a;
+      ctx.lineWidth = b.width * a;
       ctx.stroke();
       ctx.strokeStyle = '#FFFFFF';
       ctx.lineWidth = Math.max(1.5, b.width * a * 0.42);

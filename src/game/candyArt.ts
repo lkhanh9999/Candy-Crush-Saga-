@@ -417,3 +417,90 @@ export function drawCandy(
 
   ctx.restore();
 }
+
+// Offscreen sprite cache to turn 64+ per-frame vector/gradient/clip draws into instant GPU blits
+const candyCache = new Map<string, HTMLCanvasElement>();
+const cellCache = new Map<string, HTMLCanvasElement>();
+const frostingCache = new Map<string, HTMLCanvasElement>();
+let cachedSize = 0;
+
+function ensureCacheSize(size: number): number {
+  const s = Math.max(32, Math.round(size * 2));
+  if (Math.abs(s - cachedSize) > 8) {
+    candyCache.clear();
+    cellCache.clear();
+    frostingCache.clear();
+    cachedSize = s;
+  }
+  return cachedSize;
+}
+
+export function drawBoardCellCached(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  isAlt: boolean,
+  ice: number
+): void {
+  const s = ensureCacheSize(size);
+  const key = `${isAlt ? 1 : 0}_${ice}`;
+  let off = cellCache.get(key);
+  if (!off) {
+    off = document.createElement('canvas');
+    off.width = s;
+    off.height = s;
+    const octx = off.getContext('2d');
+    if (octx) drawBoardCell(octx, 0, 0, s, isAlt, ice);
+    cellCache.set(key, off);
+  }
+  ctx.drawImage(off, x, y, size, size);
+}
+
+export function drawFrostingBlockCached(
+  ctx: CanvasRenderingContext2D,
+  x: number,
+  y: number,
+  size: number,
+  strength: number
+): void {
+  const s = ensureCacheSize(size);
+  const key = `${strength}`;
+  let off = frostingCache.get(key);
+  if (!off) {
+    off = document.createElement('canvas');
+    off.width = s;
+    off.height = s;
+    const octx = off.getContext('2d');
+    if (octx) drawFrostingBlock(octx, 0, 0, s, strength);
+    frostingCache.set(key, off);
+  }
+  ctx.drawImage(off, x, y, size, size);
+}
+
+export function drawCandyCached(
+  ctx: CanvasRenderingContext2D,
+  cx: number,
+  cy: number,
+  size: number,
+  color: CandyColor,
+  special: SpecialType,
+  selected: boolean
+): void {
+  const s = ensureCacheSize(size);
+  const pad = Math.ceil(s * 0.14);
+  const full = s + pad * 2;
+  const key = `${color}_${special}_${selected ? 1 : 0}`;
+  let off = candyCache.get(key);
+  if (!off) {
+    off = document.createElement('canvas');
+    off.width = full;
+    off.height = full;
+    const octx = off.getContext('2d');
+    if (octx) drawCandy(octx, full / 2, full / 2, s, color, special, 0, selected);
+    candyCache.set(key, off);
+  }
+  const drawSize = size * (full / s);
+  ctx.drawImage(off, cx - drawSize / 2, cy - drawSize / 2, drawSize, drawSize);
+}
+
