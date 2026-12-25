@@ -40,37 +40,154 @@ jobs:
           fi
 
       - name: Build production web app
-        run: npm run build
+        run: |
+          npm run build
+          test -f dist/index.html || (echo "ERROR: dist/index.html missing" && exit 1)
 
       - name: Add and sync Capacitor iOS platform
         run: |
-          if [ ! -d ios ]; then
-            npx cap add ios
-          fi
+          rm -rf ios
+          npx cap add ios
           npx cap sync ios
-          ls -la ios/App
+          test -f ios/App/App/public/index.html || (echo "ERROR: ios/App/App/public/index.html missing" && exit 1)
+          test -f ios/App/App/capacitor.config.json || (echo "ERROR: capacitor.config.json missing" && exit 1)
+          cat ios/App/App/capacitor.config.json
 
-      - name: Configure iOS 16 deployment target, orientations & full-bleed AppIcon
+      - name: Switch to pure UIKit AppDelegate (prevents iOS 16 SwiftUI Scene launch crashes)
+        run: |
+          # Replace Capacitor 9 SwiftUI lifecycle stubs with classic battle-tested UIKit @main AppDelegate
+          cat > ios/App/App/App.swift << 'EOF'
+          // Replaced by pure UIKit @main AppDelegate in AppDelegate.swift for iOS 16 stability.
+          EOF
+
+          cat > ios/App/App/CapacitorView.swift << 'EOF'
+          // Unused when using pure UIKit @main AppDelegate for iOS 16 stability.
+          EOF
+
+          cat > ios/App/App/SceneDelegate.swift << 'EOF'
+          // Unused when using pure UIKit @main AppDelegate for iOS 16 stability.
+          EOF
+
+          cat > ios/App/App/AppDelegate.swift << 'EOF'
+          import UIKit
+          import Capacitor
+
+          @main
+          class AppDelegate: UIResponder, UIApplicationDelegate {
+              var window: UIWindow?
+
+              func application(
+                  _ application: UIApplication,
+                  didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
+              ) -> Bool {
+                  let window = UIWindow(frame: UIScreen.main.bounds)
+                  window.backgroundColor = UIColor(red: 35.0 / 255.0, green: 14.0 / 255.0, blue: 38.0 / 255.0, alpha: 1.0)
+                  window.rootViewController = CAPBridgeViewController()
+                  window.makeKeyAndVisible()
+                  self.window = window
+                  return true
+              }
+
+              func application(
+                  _ app: UIApplication,
+                  open url: URL,
+                  options: [UIApplication.OpenURLOptionsKey: Any] = [:]
+              ) -> Bool {
+                  return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
+              }
+
+              func application(
+                  _ application: UIApplication,
+                  continue userActivity: NSUserActivity,
+                  restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
+              ) -> Bool {
+                  return ApplicationDelegateProxy.shared.application(
+                      application,
+                      continue: userActivity,
+                      restorationHandler: restorationHandler
+                  )
+              }
+
+              func application(
+                  _ application: UIApplication,
+                  supportedInterfaceOrientationsFor window: UIWindow?
+              ) -> UIInterfaceOrientationMask {
+                  return [.portrait, .landscapeLeft, .landscapeRight]
+              }
+          }
+          EOF
+
+      - name: Configure iOS 16 project, Info.plist, LaunchScreen & full-bleed AppIcon
         env:
           LANG: en_US.UTF-8
           LC_ALL: en_US.UTF-8
         run: |
-          # Set deployment target to iOS 16.0
+          # Set iOS 16.0 deployment target & proper Bundle Identifier
           sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/App/App.xcodeproj/project.pbxproj
+          sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.getcapacitor\.App;/PRODUCT_BUNDLE_IDENTIFIER = com.keongotsaga.game;/g' ios/App/App.xcodeproj/project.pbxproj
 
-          # Configure Display Name & Portrait + Landscape orientations for iPhone 11 Pro Max
-          PLIST="ios/App/App/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Kẹo Ngọt'" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Kẹo Ngọt'" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" || true
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:1 string UIInterfaceOrientationLandscapeLeft" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:2 string UIInterfaceOrientationLandscapeRight" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Set :ITSAppUsesNonExemptEncryption false" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :ITSAppUsesNonExemptEncryption bool false" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Set :UIRequiresFullScreen true" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :UIRequiresFullScreen bool true" "$PLIST"
-          /usr/libexec/PlistBuddy -c "Set :UIUserInterfaceStyle Dark" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :UIUserInterfaceStyle string Dark" "$PLIST"
+          # Safely rewrite Info.plist via Python plistlib (proper UTF-8, no PlistBuddy quote bugs, remove UIScene manifest)
+          python3 - << 'PY'
+          import plistlib
+          path = "ios/App/App/Info.plist"
+          with open(path, "rb") as f:
+              data = plistlib.load(f)
 
-          # Install full-bleed 1024x1024 AppIcon for iOS 16
+          data["CFBundleDisplayName"] = "Kẹo Ngọt"
+          data.pop("UIApplicationSceneManifest", None)
+          data["UIRequiredDeviceCapabilities"] = ["arm64"]
+          data["UISupportedInterfaceOrientations"] = [
+              "UIInterfaceOrientationPortrait",
+              "UIInterfaceOrientationLandscapeLeft",
+              "UIInterfaceOrientationLandscapeRight",
+          ]
+          data["UISupportedInterfaceOrientations~ipad"] = [
+              "UIInterfaceOrientationPortrait",
+              "UIInterfaceOrientationPortraitUpsideDown",
+              "UIInterfaceOrientationLandscapeLeft",
+              "UIInterfaceOrientationLandscapeRight",
+          ]
+          data["ITSAppUsesNonExemptEncryption"] = False
+          data["UIRequiresFullScreen"] = True
+          data["UIUserInterfaceStyle"] = "Dark"
+          data["UIViewControllerBasedStatusBarAppearance"] = False
+          data["UIStatusBarStyle"] = "UIStatusBarStyleLightContent"
+
+          with open(path, "wb") as f:
+              plistlib.dump(data, f, fmt=plistlib.FMT_XML)
+          PY
+
+          plutil -lint ios/App/App/Info.plist
+          cat ios/App/App/Info.plist
+
+          # Update LaunchScreen background to deep berry-plum (#230E26)
+          cat > ios/App/App/Base.lproj/LaunchScreen.storyboard << 'EOF'
+          <?xml version="1.0" encoding="UTF-8"?>
+          <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
+              <device id="retina6_5" orientation="portrait" appearance="dark"/>
+              <dependencies>
+                  <deployment identifier="iOS"/>
+                  <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
+                  <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
+              </dependencies>
+              <scenes>
+                  <scene sceneID="EHf-IW-A2E">
+                      <objects>
+                          <viewController id="01J-lp-oVM" sceneMemberID="viewController">
+                              <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
+                                  <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
+                                  <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
+                                  <color key="backgroundColor" red="0.137254902" green="0.0549019608" blue="0.1490196078" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
+                              </view>
+                          </viewController>
+                          <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
+                      </objects>
+                  </scene>
+              </scenes>
+          </document>
+          EOF
+
+          # Install full-bleed opaque 1024x1024 AppIcon for iOS 16
           ICONSET="ios/App/App/Assets.xcassets/AppIcon.appiconset"
           mkdir -p "$ICONSET"
           if [ -f ios-assets/AppIcon-1024x1024.png ]; then
@@ -142,12 +259,16 @@ jobs:
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             archive
 
+          APP_PATH="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
+          test -f "$APP_PATH/public/index.html" || (echo "ERROR: App.app/public/index.html missing" && exit 1)
+          test -f "$APP_PATH/capacitor.config.json" || (echo "ERROR: App.app/capacitor.config.json missing" && exit 1)
+
           rm -rf output
           mkdir -p output/Payload
-          cp -r "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app" output/Payload/
+          cp -R "$APP_PATH" output/Payload/
           cd output && zip -r -y "../KeoNgotSaga-signed-iOS16.ipa" Payload
 
-      - name: Build Unsigned Sideloadable IPA (AltStore / SideStore / Sideloadly / TrollStore)
+      - name: Build Ad-Hoc Sideloadable IPA (AltStore / SideStore / Sideloadly / TrollStore)
         if: steps.signing.outputs.signed == 'false'
         run: |
           if [ -d ios/App/App.xcworkspace ]; then
@@ -175,9 +296,32 @@ jobs:
             exit 1
           fi
 
+          # Verify required Capacitor bundle assets to prevent exit(1) on launch
+          echo "=== Verifying App.app contents ==="
+          ls -la "$APP_PATH"
+          test -f "$APP_PATH/App" || (echo "ERROR: Executable App missing" && exit 1)
+          test -f "$APP_PATH/Info.plist" || (echo "ERROR: Info.plist missing" && exit 1)
+          test -f "$APP_PATH/public/index.html" || (echo "ERROR: public/index.html missing" && exit 1)
+          test -f "$APP_PATH/capacitor.config.json" || (echo "ERROR: capacitor.config.json missing" && exit 1)
+          plutil -lint "$APP_PATH/Info.plist"
+          chmod +x "$APP_PATH/App"
+
+          # Ad-hoc sign frameworks (if any) and main binary cleanly for iOS 16 AMFI / TrollStore / sideloaders
+          if [ -d "$APP_PATH/Frameworks" ]; then
+            find "$APP_PATH/Frameworks" -name "*.framework" -maxdepth 2 -exec codesign --force --sign - --timestamp=none {} \;
+            find "$APP_PATH/Frameworks" -name "*.dylib" -maxdepth 2 -exec codesign --force --sign - --timestamp=none {} \;
+          fi
+          codesign --force --sign - --timestamp=none "$APP_PATH"
+
+          echo "=== Binary Diagnostics ==="
+          file "$APP_PATH/App"
+          lipo -info "$APP_PATH/App"
+          otool -L "$APP_PATH/App"
+          codesign -dv --verbose=2 "$APP_PATH" 2>&1 || true
+
           rm -rf output
           mkdir -p output/Payload
-          cp -r "$APP_PATH" output/Payload/
+          cp -R "$APP_PATH" output/Payload/
           (cd output && zip -r -y "../KeoNgotSaga-unsigned-iOS16.ipa" Payload)
           ls -lh KeoNgotSaga-unsigned-iOS16.ipa
 
