@@ -169,3 +169,19 @@ extension UIColor {
         self.init(red: r, green: g, blue: b, alpha: alpha)
     }
 }
+
+struct FullBleedWorldBackground: View {
+    let imageName: String
+
+    var body: some View {
+        GeometryReader { fullGeo in
+            Image(imageName)
+                .resizable()
+                .scaledToFill()
+                .frame(width: fullGeo.size.width, height: fullGeo.size.height)
+                .clipped()
+        }
+        .ignoresSafeArea()
+    }
+}
+

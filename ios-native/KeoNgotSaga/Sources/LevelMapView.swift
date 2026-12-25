@@ -22,30 +22,25 @@ struct LevelMapView: View {
         let completedCount = store.progress.values.filter { $0.stars > 0 }.count
         let worldStars = worldLevels.reduce(0) { $0 + (store.progress[$1.id]?.stars ?? 0) }
 
-        GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
-            let columns = Array(
-                repeating: GridItem(.flexible(), spacing: 10),
-                count: isLandscape ? 5 : 4
+        ZStack {
+            FullBleedWorldBackground(imageName: world.imageName)
+
+            LinearGradient(
+                colors: [
+                    Color(red: 18.0 / 255, green: 10.0 / 255, blue: 26.0 / 255, opacity: 0.54),
+                    Color(red: 14.0 / 255, green: 8.0 / 255, blue: 22.0 / 255, opacity: 0.78),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
             )
+            .ignoresSafeArea()
 
-            ZStack {
-                Image(world.imageName)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .ignoresSafeArea()
-
-                LinearGradient(
-                    colors: [
-                        Color(red: 18.0 / 255, green: 10.0 / 255, blue: 26.0 / 255, opacity: 0.56),
-                        Color(red: 14.0 / 255, green: 8.0 / 255, blue: 22.0 / 255, opacity: 0.80),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
+            GeometryReader { geo in
+                let isLandscape = geo.size.width > geo.size.height
+                let columns = Array(
+                    repeating: GridItem(.flexible(), spacing: 10),
+                    count: isLandscape ? 5 : 4
                 )
-                .ignoresSafeArea()
 
                 VStack(spacing: 10) {
                     // Header

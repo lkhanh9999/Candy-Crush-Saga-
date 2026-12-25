@@ -10,27 +10,22 @@ struct HomeView: View {
     var body: some View {
         let world = LevelRepository.world(for: store.lastLevelId)
 
-        GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
+        ZStack {
+            FullBleedWorldBackground(imageName: world.imageName)
 
-            ZStack {
-                Image(world.imageName)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .ignoresSafeArea()
+            LinearGradient(
+                colors: [
+                    Color(red: 28.0 / 255, green: 12.0 / 255, blue: 34.0 / 255, opacity: 0.34),
+                    Color(red: 20.0 / 255, green: 9.0 / 255, blue: 26.0 / 255, opacity: 0.42),
+                    Color(red: 18.0 / 255, green: 8.0 / 255, blue: 24.0 / 255, opacity: 0.68),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
 
-                RadialGradient(
-                    colors: [
-                        Color(red: 42.0 / 255, green: 18.0 / 255, blue: 46.0 / 255, opacity: 0.25),
-                        Color(red: 22.0 / 255, green: 10.0 / 255, blue: 28.0 / 255, opacity: 0.76),
-                    ],
-                    center: .center,
-                    startRadius: 20,
-                    endRadius: max(geo.size.width, geo.size.height) * 0.75
-                )
-                .ignoresSafeArea()
+            GeometryReader { geo in
+                let isLandscape = geo.size.width > geo.size.height
 
                 VStack(spacing: 0) {
                     // Top bar with 0-100% volume & toggles
@@ -39,7 +34,7 @@ struct HomeView: View {
                         AudioBarButtons(store: store, showVolumeSheet: $showVolumeSheet)
                     }
                     .padding(.horizontal, 16)
-                    .padding(.top, 8)
+                    .padding(.top, 6)
 
                     Spacer()
 

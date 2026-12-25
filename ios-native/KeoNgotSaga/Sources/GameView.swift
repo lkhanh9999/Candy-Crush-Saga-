@@ -18,34 +18,30 @@ struct GameView: View {
         let scorePct = min(1.0, Double(snap.score) / Double(starMax))
         let lowMoves = snap.movesLeft <= 5 && snap.status == .playing
 
-        GeometryReader { geo in
-            let isLandscape = geo.size.width > geo.size.height
+        ZStack {
+            FullBleedWorldBackground(imageName: world.imageName)
 
-            ZStack {
-                Image(world.imageName)
-                    .resizable()
-                    .scaledToFill()
-                    .frame(width: geo.size.width, height: geo.size.height)
-                    .clipped()
-                    .ignoresSafeArea()
+            LinearGradient(
+                colors: [
+                    Color(red: 20.0 / 255, green: 12.0 / 255, blue: 28.0 / 255, opacity: 0.46),
+                    Color(red: 14.0 / 255, green: 8.0 / 255, blue: 22.0 / 255, opacity: 0.72),
+                ],
+                startPoint: .top,
+                endPoint: .bottom
+            )
+            .ignoresSafeArea()
 
-                LinearGradient(
-                    colors: [
-                        Color(red: 20.0 / 255, green: 12.0 / 255, blue: 28.0 / 255, opacity: 0.48),
-                        Color(red: 14.0 / 255, green: 8.0 / 255, blue: 22.0 / 255, opacity: 0.74),
-                    ],
-                    startPoint: .top,
-                    endPoint: .bottom
-                )
-                .ignoresSafeArea()
+            GeometryReader { geo in
+                let isLandscape = geo.size.width > geo.size.height
+                let leftRailWidth = min(210, max(176, geo.size.width * 0.24))
 
                 if isLandscape {
                     HStack(spacing: 10) {
                         landscapeLeftRail(world: world, snap: snap, scorePct: scorePct, lowMoves: lowMoves)
-                            .frame(width: 196)
+                            .frame(width: leftRailWidth)
                         boardContainer(world: world, snap: snap)
                         landscapeRightRail(snap: snap)
-                            .frame(width: 84)
+                            .frame(width: 82)
                     }
                     .padding(.horizontal, 10)
                     .padding(.vertical, 8)
@@ -58,10 +54,10 @@ struct GameView: View {
                     .padding(.horizontal, 10)
                     .padding(.vertical, 6)
                 }
+            }
 
-                if snap.status != .playing {
-                    roundModal(snap: snap)
-                }
+            if snap.status != .playing {
+                roundModal(snap: snap)
             }
         }
         .onAppear {
