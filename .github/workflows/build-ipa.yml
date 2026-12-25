@@ -26,10 +26,10 @@ jobs:
           sw_vers
           xcodebuild -version
 
-      - name: Setup Node.js 22
+      - name: Setup Node.js 24
         uses: actions/setup-node@v4
         with:
-          node-version: '22'
+          node-version: '24'
 
       - name: Install npm dependencies
         run: |
@@ -48,15 +48,19 @@ jobs:
             npx cap add ios
           fi
           npx cap sync ios
+          ls -la ios/App
 
       - name: Configure iOS 16 deployment target, orientations & full-bleed AppIcon
+        env:
+          LANG: en_US.UTF-8
+          LC_ALL: en_US.UTF-8
         run: |
           # Set deployment target to iOS 16.0
           sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/App/App.xcodeproj/project.pbxproj
 
           # Configure Display Name & Portrait + Landscape orientations for iPhone 11 Pro Max
           PLIST="ios/App/App/Info.plist"
-          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName Kẹo Ngọt" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string Kẹo Ngọt" "$PLIST"
+          /usr/libexec/PlistBuddy -c "Set :CFBundleDisplayName 'Kẹo Ngọt'" "$PLIST" || /usr/libexec/PlistBuddy -c "Add :CFBundleDisplayName string 'Kẹo Ngọt'" "$PLIST"
           /usr/libexec/PlistBuddy -c "Delete :UISupportedInterfaceOrientations" "$PLIST" || true
           /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations array" "$PLIST"
           /usr/libexec/PlistBuddy -c "Add :UISupportedInterfaceOrientations:0 string UIInterfaceOrientationPortrait" "$PLIST"
@@ -123,14 +127,22 @@ jobs:
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
 
-          xcodebuild -project ios/App/App.xcodeproj \
+          if [ -d ios/App/App.xcworkspace ]; then
+            XCODE_ARGS=(-workspace ios/App/App.xcworkspace)
+          else
+            XCODE_ARGS=(-project ios/App/App.xcodeproj)
+          fi
+
+          xcodebuild "${XCODE_ARGS[@]}" \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             ARCHS=arm64 \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             archive
 
+          rm -rf output
           mkdir -p output/Payload
           cp -r "$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app" output/Payload/
           cd output && zip -r -y "../KeoNgotSaga-signed-iOS16.ipa" Payload
@@ -138,11 +150,17 @@ jobs:
       - name: Build Unsigned Sideloadable IPA (AltStore / SideStore / Sideloadly / TrollStore)
         if: steps.signing.outputs.signed == 'false'
         run: |
-          xcodebuild \
-            -project ios/App/App.xcodeproj \
+          if [ -d ios/App/App.xcworkspace ]; then
+            XCODE_ARGS=(-workspace ios/App/App.xcworkspace)
+          else
+            XCODE_ARGS=(-project ios/App/App.xcodeproj)
+          fi
+
+          xcodebuild "${XCODE_ARGS[@]}" \
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            -destination 'generic/platform=iOS' \
             -derivedDataPath "$RUNNER_TEMP/DerivedData" \
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
@@ -157,6 +175,7 @@ jobs:
             exit 1
           fi
 
+          rm -rf output
           mkdir -p output/Payload
           cp -r "$APP_PATH" output/Payload/
           (cd output && zip -r -y "../KeoNgotSaga-unsigned-iOS16.ipa" Payload)
