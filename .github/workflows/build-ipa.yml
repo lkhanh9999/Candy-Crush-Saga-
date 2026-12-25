@@ -12,13 +12,19 @@ permissions:
 
 jobs:
   build-ipa:
-    name: Build iOS 16 IPA
-    runs-on: macos-14
+    name: Build iOS 16 IPA (macOS 15 ARM64)
+    runs-on: macos-15
     timeout-minutes: 25
 
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Show macOS ARM64 & Xcode info
+        run: |
+          uname -m
+          sw_vers
+          xcodebuild -version
 
       - name: Setup Node.js 22
         uses: actions/setup-node@v4
@@ -121,6 +127,7 @@ jobs:
             -scheme App \
             -configuration Release \
             -sdk iphoneos \
+            ARCHS=arm64 \
             -archivePath "$RUNNER_TEMP/App.xcarchive" \
             archive
 
@@ -140,6 +147,7 @@ jobs:
             CODE_SIGNING_ALLOWED=NO \
             CODE_SIGNING_REQUIRED=NO \
             CODE_SIGN_IDENTITY="" \
+            ARCHS=arm64 \
             ONLY_ACTIVE_ARCH=NO \
             build
 

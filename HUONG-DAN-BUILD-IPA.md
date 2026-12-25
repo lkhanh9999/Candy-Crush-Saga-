@@ -4,7 +4,7 @@ Dự án **Kẹo Ngọt Saga** đã được cấu hình sẵn **Capacitor iOS**
 
 ## Bước 1: Sync dự án lên GitHub
 1. Bấm nút **GitHub** hiển thị ngay trong khung trò chuyện để kết nối và đẩy toàn bộ mã nguồn lên repository GitHub của bạn.
-2. Khi mã được đẩy lên nhánh `main` (hoặc `master`), workflow **Build iOS IPA (iPhone 11 Pro Max / iOS 16)** sẽ tự động chạy trên máy macOS (`macos-14`).
+2. Khi mã được đẩy lên nhánh `main` (hoặc `master`), workflow **Build iOS IPA (iPhone 11 Pro Max / iOS 16)** sẽ tự động chạy trên máy macOS 15 ARM64 (`macos-15`).
 
 ## Bước 2: Tải file `.ipa`
 1. Mở repository trên GitHub → chọn tab **Actions**.
