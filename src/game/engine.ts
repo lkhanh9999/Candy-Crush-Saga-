@@ -155,6 +155,8 @@ export class Match3Engine {
 
   private resizeObserver: ResizeObserver | null = null;
   private lastSnapshotTime = 0;
+  private lastRenderTime = 0;
+  private needsRender = true;
   private destroyed = false;
 
   constructor(canvas: HTMLCanvasElement, onSnapshot: (snap: GameSnapshot) => void) {
@@ -206,7 +208,8 @@ export class Match3Engine {
     const rect = parent.getBoundingClientRect();
     const w = Math.max(120, Math.floor(rect.width));
     const h = Math.max(120, Math.floor(rect.height));
-    const dpr = Math.min(window.devicePixelRatio || 1, 3);
+    const dpr = Math.min(window.devicePixelRatio || 1, 2);
+    this.needsRender = true;
 
     this.viewW = w;
     this.viewH = h;
@@ -1415,6 +1418,37 @@ export class Match3Engine {
     });
   }
 
+  private hasActiveVisualMotion(): boolean {
+    if (
+      this.needsRender ||
+      this.swapAnim !== null ||
+      this.busy ||
+      this.hintActive ||
+      this.shakeTime > 0 ||
+      this.particles.length > 0 ||
+      this.rings.length > 0 ||
+      this.beams.length > 0 ||
+      this.floats.length > 0
+    ) {
+      return true;
+    }
+    for (let r = 0; r < this.level.rows; r++) {
+      for (let c = 0; c < this.level.cols; c++) {
+        const t = this.grid[r]?.[c];
+        if (!t) continue;
+        if (
+          Math.abs(t.col - t.x) > 0.01 ||
+          Math.abs(t.row - t.y) > 0.01 ||
+          t.bouncePhase > 0 ||
+          Math.abs(t.scale - 1) > 0.01
+        ) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
   private tick(ts: number): void {
     if (this.destroyed) return;
     const rawDt = (ts - this.lastTs) / 1000;
@@ -1423,7 +1457,13 @@ export class Match3Engine {
     this.elapsed += dt;
 
     this.update(dt);
-    this.render();
+
+    const active = this.hasActiveVisualMotion();
+    if (active || ts - this.lastRenderTime >= 160) {
+      this.render();
+      this.lastRenderTime = ts;
+      this.needsRender = false;
+    }
     this.rafId = requestAnimationFrame(this.tick);
   }
 

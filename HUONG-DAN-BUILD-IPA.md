@@ -1,30 +1,18 @@
-# Hướng dẫn Sync GitHub & Build file `.ipa` cho iPhone 11 Pro Max (iOS 16)
+# Hướng dẫn Sync GitHub & Build file `.ipa` Native Swift (iPhone 11 Pro Max / iOS 16)
 
-Dự án **Kẹo Ngọt Saga** đã được cấu hình sẵn **Capacitor iOS** (`capacitor.config.ts`), ảnh biểu tượng 1024×1024 không viền (`ios-assets/AppIcon-1024x1024.png`) và quy trình **GitHub Actions** (`.github/workflows/build-ipa.yml`) hỗ trợ cả **chiều đứng (Portrait)** và **chiều ngang (Landscape)** với vùng an toàn tai thỏ iPhone 11 Pro Max.
+Dự án **Kẹo Ngọt Saga** phiên bản iOS đã được viết lại hoàn toàn bằng **Swift Native** (**SwiftUI + SpriteKit Metal + AVAudioEngine**, nằm trong `ios-native/`) để đạt hiệu năng mượt mà và giữ máy mát mẻ tối đa trên **iPhone 11 Pro Max (iOS 16.6.1)**.
+
+## Điểm tối ưu nhiệt & hiệu năng trên bản Swift Native
+- **Metal SpriteKit + Texture Atlas dựng sẵn**: Toàn bộ 6 loại kẹo, kẹo sọc, kẹo bọc, bom màu, băng và đá đường được kết xuất 1 lần vào GPU `SKTexture`, không vẽ lại vector mỗi khung hình.
+- **Tự động hạ FPS khi rảnh (Dynamic Thermal Pacing)**: Giữ 60fps khi vuốt/nổ/gợi ý và tự hạ xuống 4fps khi bàn cờ đứng yên để tiết kiệm pin và giữ mát máy.
+- **AVAudioEngine bộ đệm PCM**: Nhạc nền kalimba êm dịu và hiệu ứng được tạo sẵn trong bộ nhớ, tránh hao CPU.
+- **Thanh trượt âm lượng 0%–100%** cho cả Nhạc nền và Hiệu ứng ngay trên màn hình chính và trong ván chơi, hỗ trợ đầy đủ chiều đứng & chiều ngang.
 
 ## Bước 1: Sync dự án lên GitHub
-1. Bấm nút **GitHub** hiển thị ngay trong khung trò chuyện để kết nối và đẩy toàn bộ mã nguồn lên repository GitHub của bạn.
-2. Khi mã được đẩy lên nhánh `main` (hoặc `master`), workflow **Build iOS IPA (iPhone 11 Pro Max / iOS 16)** sẽ tự động chạy trên máy macOS 15 ARM64 (`macos-15`).
+1. Bấm nút **GitHub** hiển thị ngay trong khung trò chuyện để đẩy mã nguồn lên repository GitHub.
+2. Workflow **Build Native Swift iOS IPA (iPhone 11 Pro Max / iOS 16)** trên `macos-15` (ARM64) sẽ tự động chạy khi push lên nhánh `main` hoặc `master`.
 
-## Bước 2: Tải file `.ipa`
-1. Mở repository trên GitHub → chọn tab **Actions**.
-2. Chọn lần chạy **Build iOS IPA (iPhone 11 Pro Max / iOS 16)** mới nhất (hoặc bấm **Run workflow** để chạy thủ công).
-3. Sau khi build hoàn tất, kéo xuống mục **Artifacts** và tải về **`KeoNgotSaga-iOS16-IPA`**.
-4. Giải nén sẽ nhận được file **`KeoNgotSaga-unsigned-iOS16.ipa`**.
-
-## Bước 3: Cài đặt lên iPhone 11 Pro Max (iOS 16)
-Chọn một trong các công cụ sau để ký bằng Apple ID cá nhân và cài đặt:
-- **Sideloadly** (Windows / macOS): Kéo thả `KeoNgotSaga-unsigned-iOS16.ipa`, nhập Apple ID, bấm **Start**.
-- **AltStore / SideStore**: Mở ứng dụng trên iPhone → chọn dấu `+` → chọn file `.ipa`.
-- **TrollStore** (nếu iOS 16 đang ở phiên bản hỗ trợ): Mở file `.ipa` trực tiếp bằng TrollStore để cài vĩnh viễn.
-
-Sau khi cài bằng Apple ID miễn phí, vào **Cài đặt → Cài đặt chung → Quản lý VPN & Thiết bị** để **Tin cậy (Trust)** ứng dụng và bật **Chế độ nhà phát triển (Developer Mode)** nếu iOS 16 yêu cầu.
-
-## Tuỳ chọn: Build `.ipa` đã ký sẵn (Apple Developer)
-Nếu bạn có tài khoản Apple Developer trả phí, thêm các **Secrets** sau trong GitHub Repository → *Settings → Secrets and variables → Actions*:
-- `BUILD_CERTIFICATE_BASE64`: file chứng chỉ `.p12` đã mã hoá base64
-- `P12_PASSWORD`: mật khẩu file `.p12`
-- `BUILD_PROVISION_PROFILE_BASE64`: file `.mobileprovision` đã mã hoá base64
-- `KEYCHAIN_PASSWORD`: mật khẩu tạm cho keychain
-
-Workflow sẽ tự động nhận diện và xuất ra **`KeoNgotSaga-signed-iOS16.ipa`**.
+## Bước 2: Tải & cài đặt file `.ipa`
+1. Mở GitHub → tab **Actions** → chọn lần chạy mới nhất → tải Artifact **`KeoNgotSaga-iOS16-IPA`**.
+2. Giải nén để lấy file **`KeoNgotSaga-NativeSwift-iOS16.ipa`**.
+3. Cài đặt trực tiếp bằng **TrollStore** (iOS 16.6.1 hỗ trợ cài trực tiếp vĩnh viễn) hoặc dùng **Sideloadly / AltStore / SideStore**.

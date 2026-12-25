@@ -9,6 +9,8 @@ class GameAudioEngine {
   private musicTimer: number | null = null;
   private musicOn = true;
   private sfxOn = true;
+  private musicVolume = 80;
+  private sfxVolume = 85;
   private chordIndex = 0;
   private beatStep = 0;
   private unlocked = false;
@@ -26,16 +28,28 @@ class GameAudioEngine {
     523.25, 587.33, 659.25, 783.99, 880.0, 1046.5, 1174.66, 1318.51,
   ];
 
-  public configure(musicOn: boolean, sfxOn: boolean): void {
+  private computeMusicGain(): number {
+    if (!this.musicOn || this.musicVolume <= 0) return 0;
+    return 0.3 * (this.musicVolume / 100);
+  }
+
+  private computeSfxGain(): number {
+    if (!this.sfxOn || this.sfxVolume <= 0) return 0;
+    return 0.52 * (this.sfxVolume / 100);
+  }
+
+  public configure(musicOn: boolean, sfxOn: boolean, musicVolume = 80, sfxVolume = 85): void {
     this.musicOn = musicOn;
     this.sfxOn = sfxOn;
+    this.musicVolume = Math.max(0, Math.min(100, musicVolume));
+    this.sfxVolume = Math.max(0, Math.min(100, sfxVolume));
     if (this.masterMusic && this.ctx) {
-      this.masterMusic.gain.setTargetAtTime(musicOn ? 0.24 : 0, this.ctx.currentTime, 0.25);
+      this.masterMusic.gain.setTargetAtTime(this.computeMusicGain(), this.ctx.currentTime, 0.12);
     }
     if (this.masterSfx && this.ctx) {
-      this.masterSfx.gain.setTargetAtTime(sfxOn ? 0.42 : 0, this.ctx.currentTime, 0.08);
+      this.masterSfx.gain.setTargetAtTime(this.computeSfxGain(), this.ctx.currentTime, 0.06);
     }
-    if (musicOn && this.unlocked && this.musicTimer === null) {
+    if (this.musicOn && this.musicVolume > 0 && this.unlocked && this.musicTimer === null) {
       this.startMusicLoop();
     }
   }
@@ -48,8 +62,8 @@ class GameAudioEngine {
       this.ctx = new AudioCtx();
       this.masterMusic = this.ctx.createGain();
       this.masterSfx = this.ctx.createGain();
-      this.masterMusic.gain.value = this.musicOn ? 0.24 : 0;
-      this.masterSfx.gain.value = this.sfxOn ? 0.42 : 0;
+      this.masterMusic.gain.value = this.computeMusicGain();
+      this.masterSfx.gain.value = this.computeSfxGain();
       this.masterMusic.connect(this.ctx.destination);
       this.masterSfx.connect(this.ctx.destination);
     }
@@ -57,7 +71,7 @@ class GameAudioEngine {
       this.ctx.resume().catch(() => {});
     }
     this.unlocked = true;
-    if (this.musicOn && this.musicTimer === null) {
+    if (this.musicOn && this.musicVolume > 0 && this.musicTimer === null) {
       this.startMusicLoop();
     }
   }

@@ -36,14 +36,18 @@ export function saveLevelProgress(levelId: number, score: number, stars: number)
 export function loadAudioSettings(): AudioSettings {
   try {
     const raw = localStorage.getItem(AUDIO_KEY);
-    if (!raw) return { musicOn: true, sfxOn: true };
+    if (!raw) return { musicOn: true, sfxOn: true, musicVolume: 80, sfxVolume: 85 };
     const parsed = JSON.parse(raw);
+    const mv = typeof parsed.musicVolume === 'number' ? Math.max(0, Math.min(100, parsed.musicVolume)) : 80;
+    const sv = typeof parsed.sfxVolume === 'number' ? Math.max(0, Math.min(100, parsed.sfxVolume)) : 85;
     return {
       musicOn: typeof parsed.musicOn === 'boolean' ? parsed.musicOn : true,
       sfxOn: typeof parsed.sfxOn === 'boolean' ? parsed.sfxOn : true,
+      musicVolume: mv,
+      sfxVolume: sv,
     };
   } catch {
-    return { musicOn: true, sfxOn: true };
+    return { musicOn: true, sfxOn: true, musicVolume: 80, sfxVolume: 85 };
   }
 }
 

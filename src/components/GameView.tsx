@@ -6,6 +6,7 @@ import {
   Music,
   RotateCcw,
   Shuffle,
+  SlidersHorizontal,
   Star,
   Volume2,
   VolumeX,
@@ -27,6 +28,7 @@ interface GameViewProps {
   onOpenMap: () => void;
   onToggleMusic: () => void;
   onToggleSfx: () => void;
+  onOpenVolumeModal: () => void;
 }
 
 export function GameView({
@@ -39,6 +41,7 @@ export function GameView({
   onOpenMap,
   onToggleMusic,
   onToggleSfx,
+  onOpenVolumeModal,
 }: GameViewProps) {
   const canvasRef = useRef<HTMLCanvasElement | null>(null);
   const engineRef = useRef<Match3Engine | null>(null);
@@ -155,6 +158,13 @@ export function GameView({
           </div>
 
           <div className="flex items-center gap-1.5 shrink-0">
+            <button
+              onClick={onOpenVolumeModal}
+              className="glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 text-white"
+              aria-label="Điều chỉnh âm lượng"
+            >
+              <SlidersHorizontal size={16} />
+            </button>
             <button
               onClick={onToggleMusic}
               className={`glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 ${
@@ -355,6 +365,13 @@ export function GameView({
       {/* ========== LANDSCAPE RIGHT THUMB RAIL (visible only in landscape) ========== */}
       <aside className="safe-top safe-bottom relative z-10 hidden w-[90px] shrink-0 flex-col items-center justify-between gap-2 pl-2 pr-[max(env(safe-area-inset-right),12px)] landscape:flex">
         <div className="flex flex-col gap-2 w-full">
+          <button
+            onClick={onOpenVolumeModal}
+            className="glass-panel flex h-11 w-full items-center justify-center rounded-xl transition active:scale-95 text-white"
+            aria-label="Điều chỉnh âm lượng"
+          >
+            <SlidersHorizontal size={17} />
+          </button>
           <button
             onClick={onToggleMusic}
             className={`glass-panel flex h-11 w-full items-center justify-center rounded-xl transition active:scale-95 ${

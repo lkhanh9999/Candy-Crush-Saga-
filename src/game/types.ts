@@ -79,6 +79,8 @@ export type ProgressMap = Record<number, ProgressEntry>;
 export interface AudioSettings {
   musicOn: boolean;
   sfxOn: boolean;
+  musicVolume: number; // 0 to 100
+  sfxVolume: number; // 0 to 100
 }
 
 export type GameScreen = 'home' | 'map' | 'playing';

@@ -1,4 +1,4 @@
-name: Build iOS IPA (iPhone 11 Pro Max / iOS 16)
+name: Build Native Swift iOS IPA (iPhone 11 Pro Max / iOS 16)
 
 on:
   push:
@@ -12,9 +12,9 @@ permissions:
 
 jobs:
   build-ipa:
-    name: Build iOS 16 IPA (macOS 15 ARM64)
+    name: Build Native Swift iOS 16 IPA (macOS 15 ARM64)
     runs-on: macos-15
-    timeout-minutes: 25
+    timeout-minutes: 20
 
     steps:
       - name: Checkout repository
@@ -26,173 +26,25 @@ jobs:
           sw_vers
           xcodebuild -version
 
-      - name: Setup Node.js 24
-        uses: actions/setup-node@v4
-        with:
-          node-version: '24'
-
-      - name: Install npm dependencies
+      - name: Prepare native Assets.xcassets (AppIcon + World Backgrounds)
         run: |
-          if [ -f package-lock.json ]; then
-            npm ci || npm install --legacy-peer-deps
-          else
-            npm install --legacy-peer-deps
-          fi
-
-      - name: Build production web app
-        run: |
-          npm run build
-          test -f dist/index.html || (echo "ERROR: dist/index.html missing" && exit 1)
-
-      - name: Add and sync Capacitor iOS platform
-        run: |
-          rm -rf ios
-          npx cap add ios
-          npx cap sync ios
-          test -f ios/App/App/public/index.html || (echo "ERROR: ios/App/App/public/index.html missing" && exit 1)
-          test -f ios/App/App/capacitor.config.json || (echo "ERROR: capacitor.config.json missing" && exit 1)
-          cat ios/App/App/capacitor.config.json
-
-      - name: Switch to pure UIKit AppDelegate (prevents iOS 16 SwiftUI Scene launch crashes)
-        run: |
-          # Replace Capacitor 9 SwiftUI lifecycle stubs with classic battle-tested UIKit @main AppDelegate
-          cat > ios/App/App/App.swift << 'EOF'
-          // Replaced by pure UIKit @main AppDelegate in AppDelegate.swift for iOS 16 stability.
-          EOF
-
-          cat > ios/App/App/CapacitorView.swift << 'EOF'
-          // Unused when using pure UIKit @main AppDelegate for iOS 16 stability.
-          EOF
-
-          cat > ios/App/App/SceneDelegate.swift << 'EOF'
-          // Unused when using pure UIKit @main AppDelegate for iOS 16 stability.
-          EOF
-
-          cat > ios/App/App/AppDelegate.swift << 'EOF'
-          import UIKit
-          import Capacitor
-
-          @main
-          class AppDelegate: UIResponder, UIApplicationDelegate {
-              var window: UIWindow?
-
-              func application(
-                  _ application: UIApplication,
-                  didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
-              ) -> Bool {
-                  let window = UIWindow(frame: UIScreen.main.bounds)
-                  window.backgroundColor = UIColor(red: 35.0 / 255.0, green: 14.0 / 255.0, blue: 38.0 / 255.0, alpha: 1.0)
-                  window.rootViewController = CAPBridgeViewController()
-                  window.makeKeyAndVisible()
-                  self.window = window
-                  return true
-              }
-
-              func application(
-                  _ app: UIApplication,
-                  open url: URL,
-                  options: [UIApplication.OpenURLOptionsKey: Any] = [:]
-              ) -> Bool {
-                  return ApplicationDelegateProxy.shared.application(app, open: url, options: options)
-              }
-
-              func application(
-                  _ application: UIApplication,
-                  continue userActivity: NSUserActivity,
-                  restorationHandler: @escaping ([UIUserActivityRestoring]?) -> Void
-              ) -> Bool {
-                  return ApplicationDelegateProxy.shared.application(
-                      application,
-                      continue: userActivity,
-                      restorationHandler: restorationHandler
-                  )
-              }
-
-              func application(
-                  _ application: UIApplication,
-                  supportedInterfaceOrientationsFor window: UIWindow?
-              ) -> UIInterfaceOrientationMask {
-                  return [.portrait, .landscapeLeft, .landscapeRight]
-              }
+          ASSETS_DIR="ios-native/KeoNgotSaga/Resources/Assets.xcassets"
+          rm -rf "$ASSETS_DIR"
+          mkdir -p "$ASSETS_DIR"
+          cat > "$ASSETS_DIR/Contents.json" << 'EOF'
+          {
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
           }
           EOF
 
-      - name: Configure iOS 16 project, Info.plist, LaunchScreen & full-bleed AppIcon
-        env:
-          LANG: en_US.UTF-8
-          LC_ALL: en_US.UTF-8
-        run: |
-          # Set iOS 16.0 deployment target & proper Bundle Identifier
-          sed -i '' 's/IPHONEOS_DEPLOYMENT_TARGET = [0-9.]*;/IPHONEOS_DEPLOYMENT_TARGET = 16.0;/g' ios/App/App.xcodeproj/project.pbxproj
-          sed -i '' 's/PRODUCT_BUNDLE_IDENTIFIER = com\.getcapacitor\.App;/PRODUCT_BUNDLE_IDENTIFIER = com.keongotsaga.game;/g' ios/App/App.xcodeproj/project.pbxproj
-
-          # Safely rewrite Info.plist via Python plistlib (proper UTF-8, no PlistBuddy quote bugs, remove UIScene manifest)
-          python3 - << 'PY'
-          import plistlib
-          path = "ios/App/App/Info.plist"
-          with open(path, "rb") as f:
-              data = plistlib.load(f)
-
-          data["CFBundleDisplayName"] = "Kẹo Ngọt"
-          data.pop("UIApplicationSceneManifest", None)
-          data["UIRequiredDeviceCapabilities"] = ["arm64"]
-          data["UISupportedInterfaceOrientations"] = [
-              "UIInterfaceOrientationPortrait",
-              "UIInterfaceOrientationLandscapeLeft",
-              "UIInterfaceOrientationLandscapeRight",
-          ]
-          data["UISupportedInterfaceOrientations~ipad"] = [
-              "UIInterfaceOrientationPortrait",
-              "UIInterfaceOrientationPortraitUpsideDown",
-              "UIInterfaceOrientationLandscapeLeft",
-              "UIInterfaceOrientationLandscapeRight",
-          ]
-          data["ITSAppUsesNonExemptEncryption"] = False
-          data["UIRequiresFullScreen"] = True
-          data["UIUserInterfaceStyle"] = "Dark"
-          data["UIViewControllerBasedStatusBarAppearance"] = False
-          data["UIStatusBarStyle"] = "UIStatusBarStyleLightContent"
-
-          with open(path, "wb") as f:
-              plistlib.dump(data, f, fmt=plistlib.FMT_XML)
-          PY
-
-          plutil -lint ios/App/App/Info.plist
-          cat ios/App/App/Info.plist
-
-          # Update LaunchScreen background to deep berry-plum (#230E26)
-          cat > ios/App/App/Base.lproj/LaunchScreen.storyboard << 'EOF'
-          <?xml version="1.0" encoding="UTF-8"?>
-          <document type="com.apple.InterfaceBuilder3.CocoaTouch.Storyboard.XIB" version="3.0" toolsVersion="22505" targetRuntime="iOS.CocoaTouch" propertyAccessControl="none" useAutolayout="YES" launchScreen="YES" useTraitCollections="YES" useSafeAreas="YES" colorMatched="YES" initialViewController="01J-lp-oVM">
-              <device id="retina6_5" orientation="portrait" appearance="dark"/>
-              <dependencies>
-                  <deployment identifier="iOS"/>
-                  <plugIn identifier="com.apple.InterfaceBuilder.IBCocoaTouchPlugin" version="22504"/>
-                  <capability name="documents saved in the Xcode 8 format" minToolsVersion="8.0"/>
-              </dependencies>
-              <scenes>
-                  <scene sceneID="EHf-IW-A2E">
-                      <objects>
-                          <viewController id="01J-lp-oVM" sceneMemberID="viewController">
-                              <view key="view" contentMode="scaleToFill" id="Ze5-6b-2t3">
-                                  <rect key="frame" x="0.0" y="0.0" width="414" height="896"/>
-                                  <autoresizingMask key="autoresizingMask" widthSizable="YES" heightSizable="YES"/>
-                                  <color key="backgroundColor" red="0.137254902" green="0.0549019608" blue="0.1490196078" alpha="1" colorSpace="custom" customColorSpace="sRGB"/>
-                              </view>
-                          </viewController>
-                          <placeholder placeholderIdentifier="IBFirstResponder" id="iYj-Kq-Ea1" userLabel="First Responder" sceneMemberID="firstResponder"/>
-                      </objects>
-                  </scene>
-              </scenes>
-          </document>
-          EOF
-
-          # Install full-bleed opaque 1024x1024 AppIcon for iOS 16
-          ICONSET="ios/App/App/Assets.xcassets/AppIcon.appiconset"
+          # 1. Full-bleed opaque 1024x1024 AppIcon
+          ICONSET="$ASSETS_DIR/AppIcon.appiconset"
           mkdir -p "$ICONSET"
-          if [ -f ios-assets/AppIcon-1024x1024.png ]; then
-            cp ios-assets/AppIcon-1024x1024.png "$ICONSET/AppIcon-512@2x.png"
-            cat > "$ICONSET/Contents.json" << 'EOF'
+          cp ios-assets/AppIcon-1024x1024.png "$ICONSET/AppIcon-512@2x.png"
+          cat > "$ICONSET/Contents.json" << 'EOF'
           {
             "images" : [
               {
@@ -208,7 +60,71 @@ jobs:
             }
           }
           EOF
+
+          # 2. HomeCandyIcon imageset
+          HOME_ICON="$ASSETS_DIR/HomeCandyIcon.imageset"
+          mkdir -p "$HOME_ICON"
+          cp ios-assets/AppIcon-1024x1024.png "$HOME_ICON/HomeCandyIcon.png"
+          cat > "$HOME_ICON/Contents.json" << 'EOF'
+          {
+            "images" : [
+              {
+                "filename" : "HomeCandyIcon.png",
+                "idiom" : "universal"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+
+          # 3. World background imagesets
+          add_world_image() {
+            local NAME="$1"
+            local SRC_GLOB="$2"
+            local SRC_FILE
+            SRC_FILE=$(ls src/assets/images/${SRC_GLOB} 2>/dev/null | head -n 1)
+            if [ -z "$SRC_FILE" ]; then
+              echo "ERROR: Missing image matching src/assets/images/${SRC_GLOB}"
+              exit 1
+            fi
+            local IMGSET="$ASSETS_DIR/${NAME}.imageset"
+            mkdir -p "$IMGSET"
+            cp "$SRC_FILE" "$IMGSET/${NAME}.jpg"
+            cat > "$IMGSET/Contents.json" << EOF
+          {
+            "images" : [
+              {
+                "filename" : "${NAME}.jpg",
+                "idiom" : "universal"
+              }
+            ],
+            "info" : {
+              "author" : "xcode",
+              "version" : 1
+            }
+          }
+          EOF
+          }
+
+          add_world_image "world_cream_meadow" "world_cream_meadow*.jpg"
+          add_world_image "world_berry_garden" "world_berry_garden*.jpg"
+          add_world_image "world_honey_lake" "world_honey_lake*.jpg"
+          add_world_image "world_mint_island" "world_mint_island*.jpg"
+          add_world_image "world_crystal_peak" "world_crystal_peak*.jpg"
+
+          ls -la "$ASSETS_DIR"
+
+      - name: Install XcodeGen & generate KeoNgotSaga.xcodeproj
+        run: |
+          if ! command -v xcodegen >/dev/null 2>&1; then
+            HOMEBREW_NO_AUTO_UPDATE=1 brew install xcodegen
           fi
+          xcodegen --version
+          (cd ios-native && xcodegen generate)
+          test -d ios-native/KeoNgotSaga.xcodeproj || (echo "ERROR: KeoNgotSaga.xcodeproj missing" && exit 1)
 
       - name: Check signing secrets
         id: signing
@@ -222,7 +138,7 @@ jobs:
             echo "signed=false" >> "$GITHUB_OUTPUT"
           fi
 
-      - name: Build Signed IPA (when Apple Developer secrets are configured)
+      - name: Build Signed Native IPA (when Apple Developer secrets are configured)
         if: steps.signing.outputs.signed == 'true'
         env:
           BUILD_CERTIFICATE_BASE64: ${{ secrets.BUILD_CERTIFICATE_BASE64 }}
@@ -244,41 +160,29 @@ jobs:
           mkdir -p ~/Library/MobileDevice/Provisioning\ Profiles
           cp "$PP_PATH" ~/Library/MobileDevice/Provisioning\ Profiles/
 
-          if [ -d ios/App/App.xcworkspace ]; then
-            XCODE_ARGS=(-workspace ios/App/App.xcworkspace)
-          else
-            XCODE_ARGS=(-project ios/App/App.xcodeproj)
-          fi
-
-          xcodebuild "${XCODE_ARGS[@]}" \
-            -scheme App \
+          xcodebuild -project ios-native/KeoNgotSaga.xcodeproj \
+            -scheme KeoNgotSaga \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
             ARCHS=arm64 \
-            -archivePath "$RUNNER_TEMP/App.xcarchive" \
+            -archivePath "$RUNNER_TEMP/KeoNgotSaga.xcarchive" \
             archive
 
-          APP_PATH="$RUNNER_TEMP/App.xcarchive/Products/Applications/App.app"
-          test -f "$APP_PATH/public/index.html" || (echo "ERROR: App.app/public/index.html missing" && exit 1)
-          test -f "$APP_PATH/capacitor.config.json" || (echo "ERROR: App.app/capacitor.config.json missing" && exit 1)
+          APP_PATH="$RUNNER_TEMP/KeoNgotSaga.xcarchive/Products/Applications/KeoNgotSaga.app"
+          test -f "$APP_PATH/KeoNgotSaga" || (echo "ERROR: KeoNgotSaga executable missing" && exit 1)
+          test -f "$APP_PATH/Assets.car" || (echo "ERROR: Assets.car missing" && exit 1)
 
           rm -rf output
           mkdir -p output/Payload
           cp -R "$APP_PATH" output/Payload/
-          cd output && zip -r -y "../KeoNgotSaga-signed-iOS16.ipa" Payload
+          (cd output && zip -r -y "../KeoNgotSaga-NativeSwift-signed-iOS16.ipa" Payload)
 
-      - name: Build Ad-Hoc Sideloadable IPA (AltStore / SideStore / Sideloadly / TrollStore)
+      - name: Build Ad-Hoc Sideloadable Native IPA (TrollStore / AltStore / SideStore / Sideloadly)
         if: steps.signing.outputs.signed == 'false'
         run: |
-          if [ -d ios/App/App.xcworkspace ]; then
-            XCODE_ARGS=(-workspace ios/App/App.xcworkspace)
-          else
-            XCODE_ARGS=(-project ios/App/App.xcodeproj)
-          fi
-
-          xcodebuild "${XCODE_ARGS[@]}" \
-            -scheme App \
+          xcodebuild -project ios-native/KeoNgotSaga.xcodeproj \
+            -scheme KeoNgotSaga \
             -configuration Release \
             -sdk iphoneos \
             -destination 'generic/platform=iOS' \
@@ -290,23 +194,20 @@ jobs:
             ONLY_ACTIVE_ARCH=NO \
             build
 
-          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/App.app"
+          APP_PATH="$RUNNER_TEMP/DerivedData/Build/Products/Release-iphoneos/KeoNgotSaga.app"
           if [ ! -d "$APP_PATH" ]; then
-            echo "App.app not found at $APP_PATH"
+            echo "ERROR: KeoNgotSaga.app not found at $APP_PATH"
             exit 1
           fi
 
-          # Verify required Capacitor bundle assets to prevent exit(1) on launch
-          echo "=== Verifying App.app contents ==="
+          echo "=== Verifying KeoNgotSaga.app contents ==="
           ls -la "$APP_PATH"
-          test -f "$APP_PATH/App" || (echo "ERROR: Executable App missing" && exit 1)
+          test -f "$APP_PATH/KeoNgotSaga" || (echo "ERROR: KeoNgotSaga executable missing" && exit 1)
           test -f "$APP_PATH/Info.plist" || (echo "ERROR: Info.plist missing" && exit 1)
-          test -f "$APP_PATH/public/index.html" || (echo "ERROR: public/index.html missing" && exit 1)
-          test -f "$APP_PATH/capacitor.config.json" || (echo "ERROR: capacitor.config.json missing" && exit 1)
+          test -f "$APP_PATH/Assets.car" || (echo "ERROR: Assets.car missing" && exit 1)
           plutil -lint "$APP_PATH/Info.plist"
-          chmod +x "$APP_PATH/App"
+          chmod +x "$APP_PATH/KeoNgotSaga"
 
-          # Ad-hoc sign frameworks (if any) and main binary cleanly for iOS 16 AMFI / TrollStore / sideloaders
           if [ -d "$APP_PATH/Frameworks" ]; then
             find "$APP_PATH/Frameworks" -name "*.framework" -maxdepth 2 -exec codesign --force --sign - --timestamp=none {} \;
             find "$APP_PATH/Frameworks" -name "*.dylib" -maxdepth 2 -exec codesign --force --sign - --timestamp=none {} \;
@@ -314,16 +215,16 @@ jobs:
           codesign --force --sign - --timestamp=none "$APP_PATH"
 
           echo "=== Binary Diagnostics ==="
-          file "$APP_PATH/App"
-          lipo -info "$APP_PATH/App"
-          otool -L "$APP_PATH/App"
+          file "$APP_PATH/KeoNgotSaga"
+          lipo -info "$APP_PATH/KeoNgotSaga"
+          otool -L "$APP_PATH/KeoNgotSaga"
           codesign -dv --verbose=2 "$APP_PATH" 2>&1 || true
 
           rm -rf output
           mkdir -p output/Payload
           cp -R "$APP_PATH" output/Payload/
-          (cd output && zip -r -y "../KeoNgotSaga-unsigned-iOS16.ipa" Payload)
-          ls -lh KeoNgotSaga-unsigned-iOS16.ipa
+          (cd output && zip -r -y "../KeoNgotSaga-NativeSwift-iOS16.ipa" Payload)
+          ls -lh KeoNgotSaga-NativeSwift-iOS16.ipa
 
       - name: Upload IPA Artifact
         uses: actions/upload-artifact@v4

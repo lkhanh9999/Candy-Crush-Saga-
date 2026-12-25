@@ -1,31 +1,29 @@
-import { Map, Music, Play, Star, Volume2, VolumeX } from 'lucide-react';
+import { Map, Music, Play, SlidersHorizontal, Volume2, VolumeX } from 'lucide-react';
 import { getWorldForLevel } from '../game/levels';
-import type { ProgressMap } from '../game/types';
+import type { AudioSettings } from '../game/types';
 
 interface HomeScreenProps {
   lastLevelId: number;
-  progress: ProgressMap;
-  musicOn: boolean;
-  sfxOn: boolean;
+  audio: AudioSettings;
   onPlay: (levelId: number) => void;
   onOpenMap: () => void;
   onToggleMusic: () => void;
   onToggleSfx: () => void;
+  onOpenVolumeModal: () => void;
 }
 
 export function HomeScreen({
   lastLevelId,
-  progress,
-  musicOn,
-  sfxOn,
+  audio,
   onPlay,
   onOpenMap,
   onToggleMusic,
   onToggleSfx,
+  onOpenVolumeModal,
 }: HomeScreenProps) {
   const world = getWorldForLevel(lastLevelId);
-  const totalStars = Object.values(progress).reduce((s, p) => s + (p?.stars ?? 0), 0);
-  const clearedCount = Object.values(progress).filter((p) => (p?.stars ?? 0) > 0).length;
+  const musicPct = audio.musicOn ? audio.musicVolume : 0;
+  const sfxPct = audio.sfxOn ? audio.sfxVolume : 0;
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden text-white">
@@ -46,22 +44,30 @@ export function HomeScreen({
       {/* Compact top audio strip */}
       <header className="safe-top safe-x relative z-10 flex items-center justify-end gap-2 pb-1">
         <button
+          onClick={onOpenVolumeModal}
+          className="glass-panel flex h-11 items-center gap-2 rounded-xl px-3 text-xs font-medium whitespace-nowrap transition hover:bg-white/15 active:scale-95"
+          aria-label="Điều chỉnh âm lượng"
+        >
+          <SlidersHorizontal size={15} />
+          <span className="tabular-nums">{Math.round((musicPct + sfxPct) / 2)}%</span>
+        </button>
+        <button
           onClick={onToggleMusic}
           className={`glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 ${
-            musicOn ? 'text-white' : 'text-white/45'
+            audio.musicOn && audio.musicVolume > 0 ? 'text-white' : 'text-white/45'
           }`}
-          aria-label={musicOn ? 'Tắt nhạc nền' : 'Bật nhạc nền'}
+          aria-label={audio.musicOn ? 'Tắt nhạc nền' : 'Bật nhạc nền'}
         >
           <Music size={18} />
         </button>
         <button
           onClick={onToggleSfx}
           className={`glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 ${
-            sfxOn ? 'text-white' : 'text-white/45'
+            audio.sfxOn && audio.sfxVolume > 0 ? 'text-white' : 'text-white/45'
           }`}
-          aria-label={sfxOn ? 'Tắt hiệu ứng âm thanh' : 'Bật hiệu ứng âm thanh'}
+          aria-label={audio.sfxOn ? 'Tắt hiệu ứng âm thanh' : 'Bật hiệu ứng âm thanh'}
         >
-          {sfxOn ? <Volume2 size={18} /> : <VolumeX size={18} />}
+          {audio.sfxOn && audio.sfxVolume > 0 ? <Volume2 size={18} /> : <VolumeX size={18} />}
         </button>
       </header>
 
@@ -79,22 +85,9 @@ export function HomeScreen({
           >
             Kẹo Ngọt Saga
           </h1>
-          <p className="mt-2 max-w-xs text-sm leading-relaxed text-white/85 sm:text-base">
-            100 màn xếp kẹo mượt 60fps, gợi ý thông minh và nhạc nền thư giãn.
-          </p>
-          <div className="mt-3 flex items-center gap-2 text-xs text-white/80 tabular-nums">
-            <span>{world.name}</span>
-            <span aria-hidden="true">·</span>
-            <span>{clearedCount}/100 màn</span>
-            <span aria-hidden="true">·</span>
-            <span className="inline-flex items-center gap-1 text-amber-200">
-              <Star size={12} className="fill-amber-300 text-amber-300" />
-              {totalStars}/300
-            </span>
-          </div>
         </div>
 
-        <div className="flex w-full max-w-[280px] flex-col gap-3">
+        <div className="flex w-full max-w-[290px] flex-col gap-3">
           <button
             onClick={() => onPlay(lastLevelId)}
             className="flex h-14 w-full items-center justify-center gap-2.5 rounded-2xl bg-gradient-to-r from-[#E83A5D] to-[#C81E4C] px-6 text-base font-semibold text-white shadow-xl shadow-rose-950/50 transition hover:brightness-110 active:scale-[0.98] whitespace-nowrap"

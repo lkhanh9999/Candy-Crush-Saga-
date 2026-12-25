@@ -1,0 +1,32 @@
+name: KeoNgotSaga
+options:
+  bundleIdPrefix: com.keongotsaga
+  deploymentTarget:
+    iOS: "16.0"
+
+targets:
+  KeoNgotSaga:
+    type: application
+    platform: iOS
+    deploymentTarget: "16.0"
+    sources:
+      - path: KeoNgotSaga/Sources
+      - path: KeoNgotSaga/Resources
+        excludes:
+          - Info.plist
+    settings:
+      base:
+        PRODUCT_NAME: KeoNgotSaga
+        PRODUCT_BUNDLE_IDENTIFIER: com.keongotsaga.game
+        INFOPLIST_FILE: KeoNgotSaga/Resources/Info.plist
+        SWIFT_VERSION: "5.9"
+        IPHONEOS_DEPLOYMENT_TARGET: "16.0"
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+        GENERATE_INFOPLIST_FILE: "NO"
+        DEAD_CODE_STRIPPING: "YES"
+        ENABLE_BITCODE: "NO"
+      configs:
+        Release:
+          SWIFT_OPTIMIZATION_LEVEL: "-O"
+          SWIFT_COMPILATION_MODE: wholemodule

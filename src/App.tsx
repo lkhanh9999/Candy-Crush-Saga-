@@ -7,6 +7,7 @@ import { useCallback, useEffect, useState } from 'react';
 import { GameView } from './components/GameView';
 import { HomeScreen } from './components/HomeScreen';
 import { LevelMapView } from './components/LevelMapView';
+import { VolumeModal } from './components/VolumeModal';
 import { gameAudio } from './game/audio';
 import {
   loadAudioSettings,
@@ -23,9 +24,10 @@ export default function App() {
   const [progress, setProgress] = useState<ProgressMap>(() => loadProgress());
   const [currentLevelId, setCurrentLevelId] = useState<number>(() => loadLastLevel());
   const [audio, setAudio] = useState(() => loadAudioSettings());
+  const [volumeOpen, setVolumeOpen] = useState(false);
 
   useEffect(() => {
-    gameAudio.configure(audio.musicOn, audio.sfxOn);
+    gameAudio.configure(audio.musicOn, audio.sfxOn, audio.musicVolume, audio.sfxVolume);
     saveAudioSettings(audio);
   }, [audio]);
 
@@ -46,12 +48,40 @@ export default function App() {
 
   const handleToggleMusic = useCallback(() => {
     gameAudio.unlock();
-    setAudio((prev) => ({ ...prev, musicOn: !prev.musicOn }));
+    setAudio((prev) => ({
+      ...prev,
+      musicOn: !prev.musicOn,
+      musicVolume: !prev.musicOn && prev.musicVolume === 0 ? 75 : prev.musicVolume,
+    }));
   }, []);
 
   const handleToggleSfx = useCallback(() => {
     gameAudio.unlock();
-    setAudio((prev) => ({ ...prev, sfxOn: !prev.sfxOn }));
+    setAudio((prev) => ({
+      ...prev,
+      sfxOn: !prev.sfxOn,
+      sfxVolume: !prev.sfxOn && prev.sfxVolume === 0 ? 80 : prev.sfxVolume,
+    }));
+  }, []);
+
+  const handleChangeMusicVolume = useCallback((val: number) => {
+    gameAudio.unlock();
+    const clamped = Math.max(0, Math.min(100, Math.round(val)));
+    setAudio((prev) => ({
+      ...prev,
+      musicVolume: clamped,
+      musicOn: clamped > 0,
+    }));
+  }, []);
+
+  const handleChangeSfxVolume = useCallback((val: number) => {
+    gameAudio.unlock();
+    const clamped = Math.max(0, Math.min(100, Math.round(val)));
+    setAudio((prev) => ({
+      ...prev,
+      sfxVolume: clamped,
+      sfxOn: clamped > 0,
+    }));
   }, []);
 
   const handlePlayLevel = useCallback((levelId: number) => {
@@ -74,13 +104,12 @@ export default function App() {
       {screen === 'home' && (
         <HomeScreen
           lastLevelId={currentLevelId}
-          progress={progress}
-          musicOn={audio.musicOn}
-          sfxOn={audio.sfxOn}
+          audio={audio}
           onPlay={handlePlayLevel}
           onOpenMap={() => setScreen('map')}
           onToggleMusic={handleToggleMusic}
           onToggleSfx={handleToggleSfx}
+          onOpenVolumeModal={() => setVolumeOpen(true)}
         />
       )}
 
@@ -88,12 +117,13 @@ export default function App() {
         <LevelMapView
           progress={progress}
           currentLevelId={currentLevelId}
-          musicOn={audio.musicOn}
-          sfxOn={audio.sfxOn}
+          musicOn={audio.musicOn && audio.musicVolume > 0}
+          sfxOn={audio.sfxOn && audio.sfxVolume > 0}
           onSelectLevel={handlePlayLevel}
           onBack={() => setScreen('home')}
           onToggleMusic={handleToggleMusic}
           onToggleSfx={handleToggleSfx}
+          onOpenVolumeModal={() => setVolumeOpen(true)}
         />
       )}
 
@@ -101,15 +131,24 @@ export default function App() {
         <GameView
           levelId={currentLevelId}
           progress={progress}
-          musicOn={audio.musicOn}
-          sfxOn={audio.sfxOn}
+          musicOn={audio.musicOn && audio.musicVolume > 0}
+          sfxOn={audio.sfxOn && audio.sfxVolume > 0}
           onWin={handleWin}
           onChangeLevel={handlePlayLevel}
           onOpenMap={() => setScreen('map')}
           onToggleMusic={handleToggleMusic}
           onToggleSfx={handleToggleSfx}
+          onOpenVolumeModal={() => setVolumeOpen(true)}
         />
       )}
+
+      <VolumeModal
+        open={volumeOpen}
+        audio={audio}
+        onClose={() => setVolumeOpen(false)}
+        onChangeMusicVolume={handleChangeMusicVolume}
+        onChangeSfxVolume={handleChangeSfxVolume}
+      />
     </div>
   );
 }

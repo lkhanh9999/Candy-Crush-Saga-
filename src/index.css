@@ -51,21 +51,17 @@
 }
 
 .glass-panel {
-  background: rgba(25, 16, 36, 0.72);
-  backdrop-filter: blur(18px);
-  -webkit-backdrop-filter: blur(18px);
+  background: rgba(25, 16, 36, 0.84);
   border: 1px solid rgba(255, 255, 255, 0.14);
-  box-shadow: 0 12px 32px rgba(8, 3, 18, 0.34);
+  box-shadow: 0 8px 20px rgba(8, 3, 18, 0.3);
 }
 
 .board-shell {
-  background: rgba(22, 14, 34, 0.64);
-  backdrop-filter: blur(14px);
-  -webkit-backdrop-filter: blur(14px);
+  background: rgba(22, 14, 34, 0.78);
   border: 1px solid rgba(255, 255, 255, 0.18);
   box-shadow:
-    0 20px 48px rgba(8, 3, 18, 0.45),
-    inset 0 1px 0 rgba(255, 255, 255, 0.2);
+    0 14px 32px rgba(8, 3, 18, 0.42),
+    inset 0 1px 0 rgba(255, 255, 255, 0.18);
 }
 
 /* Subtle responsive scrollbar for level map */

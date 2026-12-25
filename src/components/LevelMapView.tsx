@@ -1,4 +1,4 @@
-import { ChevronLeft, Music, Star, Volume2, VolumeX } from 'lucide-react';
+import { ChevronLeft, Music, SlidersHorizontal, Star, Volume2, VolumeX } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import { ALL_LEVELS, getWorldForLevel, WORLDS } from '../game/levels';
 import type { ProgressMap } from '../game/types';
@@ -12,6 +12,7 @@ interface LevelMapViewProps {
   onBack: () => void;
   onToggleMusic: () => void;
   onToggleSfx: () => void;
+  onOpenVolumeModal: () => void;
 }
 
 export function LevelMapView({
@@ -23,6 +24,7 @@ export function LevelMapView({
   onBack,
   onToggleMusic,
   onToggleSfx,
+  onOpenVolumeModal,
 }: LevelMapViewProps) {
   const initialWorld = getWorldForLevel(currentLevelId).id;
   const [selectedWorldId, setSelectedWorldId] = useState<number>(initialWorld);
@@ -89,6 +91,13 @@ export function LevelMapView({
         </div>
 
         <div className="flex items-center gap-1.5 shrink-0">
+          <button
+            onClick={onOpenVolumeModal}
+            className="glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 text-white"
+            aria-label="Điều chỉnh âm lượng"
+          >
+            <SlidersHorizontal size={17} />
+          </button>
           <button
             onClick={onToggleMusic}
             className={`glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 ${
