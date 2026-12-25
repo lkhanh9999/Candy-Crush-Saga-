@@ -1,8 +1,6 @@
-import { Download, Map, Music, Play, Star, Volume2, VolumeX, X } from 'lucide-react';
-import { useState } from 'react';
+import { Map, Music, Play, Star, Volume2, VolumeX } from 'lucide-react';
 import { getWorldForLevel } from '../game/levels';
 import type { ProgressMap } from '../game/types';
-import { usePWAInstall } from '../hooks/usePWAInstall';
 
 interface HomeScreenProps {
   lastLevelId: number;
@@ -28,8 +26,6 @@ export function HomeScreen({
   const world = getWorldForLevel(lastLevelId);
   const totalStars = Object.values(progress).reduce((s, p) => s + (p?.stars ?? 0), 0);
   const clearedCount = Object.values(progress).filter((p) => (p?.stars ?? 0) > 0).length;
-  const { isInstallable, isInstalled, isIOS, install } = usePWAInstall();
-  const [showIOSGuide, setShowIOSGuide] = useState(false);
 
   return (
     <div className="relative flex h-full w-full flex-col overflow-hidden text-white">
@@ -49,21 +45,6 @@ export function HomeScreen({
 
       {/* Compact top audio strip */}
       <header className="safe-top safe-x relative z-10 flex items-center justify-end gap-2 pb-1">
-        {!isInstalled && (isInstallable || isIOS) && (
-          <button
-            onClick={() => {
-              if (isInstallable) {
-                void install();
-              } else {
-                setShowIOSGuide(true);
-              }
-            }}
-            className="glass-panel flex h-11 items-center gap-2 rounded-xl px-3 text-xs font-medium whitespace-nowrap shrink-0 transition hover:bg-white/15 active:scale-95"
-          >
-            <Download size={15} />
-            <span>{isIOS ? 'Cài lên iPhone' : 'Cài đặt ứng dụng'}</span>
-          </button>
-        )}
         <button
           onClick={onToggleMusic}
           className={`glass-panel flex h-11 w-11 items-center justify-center rounded-xl transition active:scale-95 ${
@@ -131,34 +112,6 @@ export function HomeScreen({
           </button>
         </div>
       </main>
-
-      {showIOSGuide && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/65 p-5 backdrop-blur-sm">
-          <div className="glass-panel relative w-full max-w-sm rounded-3xl p-6 text-white">
-            <button
-              onClick={() => setShowIOSGuide(false)}
-              className="absolute top-4 right-4 flex h-9 w-9 items-center justify-center rounded-xl text-white/70 hover:bg-white/10 hover:text-white"
-              aria-label="Đóng"
-            >
-              <X size={18} />
-            </button>
-            <h2 className="font-[var(--font-display)] text-lg font-bold">
-              Cài đặt trên iPhone (iOS 16)
-            </h2>
-            <ol className="mt-3 space-y-2 text-sm text-white/85 list-decimal pl-5 leading-relaxed">
-              <li>Nhấn nút <strong>Chia sẻ</strong> (ô vuông có mũi tên lên) trên thanh Safari.</li>
-              <li>Cuộn xuống và chọn <strong>Thêm vào MH chính</strong>.</li>
-              <li>Nhấn <strong>Thêm</strong> để mở game toàn màn hình không có thanh trình duyệt.</li>
-            </ol>
-            <button
-              onClick={() => setShowIOSGuide(false)}
-              className="mt-5 h-11 w-full rounded-xl bg-white text-sm font-semibold text-[#230E26] active:scale-95"
-            >
-              Đã hiểu
-            </button>
-          </div>
-        </div>
-      )}
     </div>
   );
 }
